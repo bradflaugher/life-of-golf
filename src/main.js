@@ -15,6 +15,12 @@ import { GolfRenderer3D } from './renderer3d.js';
 import { CaddieNet } from './caddie.js';
 import { sound } from './audio.js';
 import { icon, hydrateIcons } from './icons.js';
+import {
+  BUTTONS,
+  GamepadController,
+  cycleUnusedCard,
+  nextFocusIndex,
+} from './gamepad.js';
 
 const DAILY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -41,10 +47,14 @@ const state = {
   theme: 'light',
   caddieEval: null,
   hintMove: null,
+  aimDir: null,
+  gamepadActive: false,
 };
 
 const caddie = new CaddieNet();
 let renderer = null;
+let gamepad = null;
+let gpFocusedEl = null;
 let toastTimer = null;
 
 function loadPrefs() {
@@ -177,6 +187,7 @@ function startHole(seedOverride = null) {
   state.history = [];
   state.selectedCard = null;
   state.hintMove = null;
+  state.aimDir = null;
   setLineClosed(false);
   $('modal-win').classList.add('hidden');
   const prevKey = state.level ? holeKey(state.level) : null;
@@ -307,7 +318,14 @@ function selectCard(idx, silent = false) {
   const card = state.level.cards[idx];
   const recDir = state.hintMove && state.hintMove.cardIndex === idx ? state.hintMove.dir : null;
   renderer.showDirections(card, recDir);
+  if (state.gamepadActive) {
+    state.aimDir = recDir !== null ? recDir : (state.aimDir !== null ? state.aimDir : defaultAimDir());
+    renderer.setAimDirection(state.aimDir);
+  }
   renderHand();
+  if (state.gamepadActive && !activeOverlay()) {
+    syncGameplayFocus();
+  }
   if (!silent) {
     showToast(`${formatCardName(card)} ${formatCardLabel(card)} · swipe or tap an arrow`, 1800);
   }
@@ -341,6 +359,7 @@ async function playDirection(dirId) {
   state.usedMask |= 1 << ci;
   state.selectedCard = null;
   state.hintMove = null;
+  state.aimDir = null;
   renderHUD();
   renderHand();
 
@@ -474,7 +493,10 @@ function handleWin() {
   });
   // Let the ball drop and the confetti fly before the card slides in.
   setTimeout(() => {
-    if (state.won) $('modal-win').classList.remove('hidden');
+    if (state.won) {
+      $('modal-win').classList.remove('hidden');
+      if (state.gamepadActive) syncOverlayFocus(true);
+    }
   }, 520);
 }
 
@@ -486,6 +508,7 @@ function undoShot() {
   state.ballPos = { ...prev.pos };
   state.usedMask = prev.usedMask;
   state.hintMove = null;
+  state.aimDir = null;
   const tile = state.level.grid[state.ballPos.y][state.ballPos.x];
   renderer.placeBallImmediate(state.ballPos.x, state.ballPos.y, tile.elev);
   sound.undo();
@@ -504,6 +527,7 @@ function resetHole() {
   state.usedMask = 0;
   state.history = [];
   state.hintMove = null;
+  state.aimDir = null;
   const tile = state.level.grid[state.ballPos.y][state.ballPos.x];
   renderer.placeBallImmediate(state.ballPos.x, state.ballPos.y, tile.elev);
   sound.undo();
@@ -730,7 +754,13 @@ function bindUI() {
   syncFullscreen();
 
   document.querySelectorAll('[data-close]').forEach((btn) => {
-    btn.addEventListener('click', () => $(btn.dataset.close).classList.add('hidden'));
+    btn.addEventListener('click', () => {
+      $(btn.dataset.close).classList.add('hidden');
+      renderHand();
+      if (state.gamepadActive && !activeOverlay()) {
+        syncGameplayFocus();
+      }
+    });
   });
 
   // Custom sliders
@@ -814,10 +844,14 @@ function bindUI() {
       : `${location.origin}${location.pathname}?seed=${encodeURIComponent(state.level.seed)}&diff=${encodeURIComponent(state.difficultyId)}`;
     const text = `⛳ Life of Golf · ${state.dailyMode ? `Daily ${state.dailyDate}` : `Hole #${state.holeNumber}`}\nSunk in ${strokes} (Par ${par}) · 🔥 Streak ${state.streak}\n${url}`;
     try {
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+        throw new Error('Clipboard API unavailable');
+      }
       await navigator.clipboard.writeText(text);
       showToast('Scorecard copied', 2000, 'gold');
     } catch {
-      showToast(text, 3500);
+      $('btn-share').focus();
+      showToast('Press Enter or tap Share to copy scorecard', 3200, 'warn');
     }
   });
 
@@ -865,6 +899,299 @@ function closeDrawers() {
   $('drawer-difficulty').classList.add('hidden');
   $('drawer-caddie').classList.add('hidden');
   renderHand();
+  if (state.gamepadActive && !activeOverlay()) {
+    syncGameplayFocus();
+  }
+}
+
+function clearGpFocus() {
+  document.querySelectorAll('.gp-focus').forEach((el) => el.classList.remove('gp-focus'));
+  gpFocusedEl = null;
+}
+
+function setGpFocus(el) {
+  clearGpFocus();
+  if (!el) return;
+  gpFocusedEl = el;
+  el.classList.add('gp-focus');
+  if (el.closest('.drawer-body') && typeof el.scrollIntoView === 'function') {
+    el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+}
+
+function activeOverlay() {
+  if (!$('modal-win').classList.contains('hidden')) return 'modal';
+  if (!$('drawer-difficulty').classList.contains('hidden')) return 'difficulty';
+  if (!$('drawer-caddie').classList.contains('hidden')) return 'caddie';
+  return null;
+}
+
+function getOverlayFocusables(overlay) {
+  if (overlay === 'modal') {
+    return [$('btn-win-next'), $('btn-share'), $('btn-replay-hole')].filter(Boolean);
+  }
+  if (overlay === 'difficulty') {
+    return [
+      ...document.querySelectorAll('#drawer-difficulty .preset-btn'),
+      ...document.querySelectorAll('#drawer-difficulty input[type="range"]'),
+      ...document.querySelectorAll('#drawer-difficulty .chip-toggle'),
+      $('btn-apply-custom'),
+      document.querySelector('#drawer-difficulty .close-btn'),
+    ].filter(Boolean);
+  }
+  if (overlay === 'caddie') {
+    return [
+      $('btn-caddie-play'),
+      $('btn-caddie-hint'),
+      ...document.querySelectorAll('#drawer-caddie .caddie-row'),
+      document.querySelector('#drawer-caddie .close-btn'),
+    ].filter(Boolean);
+  }
+  return [];
+}
+
+function syncOverlayFocus(reset = false) {
+  const overlay = activeOverlay();
+  if (!overlay) return;
+  const items = getOverlayFocusables(overlay);
+  if (items.length === 0) {
+    clearGpFocus();
+    return;
+  }
+  if (!reset && gpFocusedEl && items.includes(gpFocusedEl)) {
+    gpFocusedEl.classList.add('gp-focus');
+    return;
+  }
+  setGpFocus(items[0]);
+}
+
+function defaultAimDir() {
+  if (!state.level || state.selectedCard === null) return 0;
+  if (state.hintMove && state.hintMove.cardIndex === state.selectedCard) {
+    return state.hintMove.dir;
+  }
+  const card = state.level.cards[state.selectedCard];
+  if (!card) return 0;
+  for (const d of DIRS) {
+    const sim = simulateShot(state.level, state.ballPos, card, d.id);
+    const moved = sim.endPos.x !== state.ballPos.x || sim.endPos.y !== state.ballPos.y;
+    if (!sim.hazard && !sim.stuckInSand && (moved || sim.won)) return d.id;
+  }
+  return 0;
+}
+
+function syncGameplayFocus() {
+  clearGpFocus();
+  if (!state.gamepadActive || activeOverlay() || state.won) {
+    if (renderer) renderer.setAimDirection(null);
+    return;
+  }
+  if (state.selectedCard !== null) {
+    const cardBtn = $('card-hand').children[state.selectedCard];
+    if (cardBtn && !cardBtn.classList.contains('used')) {
+      cardBtn.classList.add('gp-focus');
+      gpFocusedEl = cardBtn;
+    }
+    if (state.aimDir === null) state.aimDir = defaultAimDir();
+    if (renderer) renderer.setAimDirection(state.aimDir);
+    document.querySelectorAll('#mobile-dir-pad .dir-btn').forEach((btn) => {
+      const dx = parseFloat(btn.dataset.sx);
+      const dy = parseFloat(btn.dataset.sy);
+      const dirId = renderer ? renderer.screenVectorToDir(dx, dy, true) : null;
+      btn.classList.toggle('gp-focus', dirId === state.aimDir);
+    });
+  }
+}
+
+function setAimDir(dirId, silent = false) {
+  if (dirId === state.aimDir) return;
+  state.aimDir = dirId;
+  if (!silent) sound.cardSelect();
+  syncGameplayFocus();
+}
+
+function initGamepad() {
+  let audioUnlockHintShown = false;
+
+  // Unlock Web Audio only on real trusted user activation events (pointerdown / keydown).
+  const unlockAudioFromGesture = () => {
+    if (!sound.muted && (!sound.ctx || sound.ctx.state !== 'running')) {
+      sound.ensure();
+    }
+    if (sound.ctx && sound.ctx.state === 'running') {
+      audioUnlockHintShown = true;
+    }
+  };
+  window.addEventListener('pointerdown', unlockAudioFromGesture, { passive: true });
+  window.addEventListener('keydown', unlockAudioFromGesture);
+
+  // Clear controller focus highlights when the player switches back to mouse or touch.
+  window.addEventListener(
+    'pointerdown',
+    () => {
+      if (!state.gamepadActive) return;
+      state.gamepadActive = false;
+      state.aimDir = null;
+      clearGpFocus();
+      if (renderer) renderer.setAimDirection(null);
+    },
+    { passive: true }
+  );
+
+  gamepad = new GamepadController({
+    onAnyInput: () => {
+      if (!sound.muted && (!sound.ctx || sound.ctx.state !== 'running') && !audioUnlockHintShown) {
+        audioUnlockHintShown = true;
+        showToast('Tap or press a key for sound', 2600);
+      }
+      if (!state.gamepadActive) {
+        state.gamepadActive = true;
+        if (activeOverlay()) syncOverlayFocus(true);
+        else syncGameplayFocus();
+      }
+    },
+    onConnectionChange: (connected) => {
+      if (connected) {
+        state.gamepadActive = true;
+        showToast('Controller connected', 1800, 'gold');
+        if (activeOverlay()) syncOverlayFocus(true);
+        else syncGameplayFocus();
+      } else {
+        state.gamepadActive = false;
+        state.aimDir = null;
+        clearGpFocus();
+        if (renderer) renderer.setAimDirection(null);
+      }
+    },
+    onAim: ({ dx, dy }) => {
+      if (activeOverlay() || state.animating || state.won || state.selectedCard === null || !renderer) return;
+      const dirId = renderer.screenVectorToDir(dx, dy, true);
+      setAimDir(dirId, false);
+    },
+    onNav: (cardinal) => {
+      const overlay = activeOverlay();
+      if (!overlay) return;
+      const items = getOverlayFocusables(overlay);
+      if (items.length === 0) return;
+
+      const curIdx = gpFocusedEl ? items.indexOf(gpFocusedEl) : -1;
+      const curEl = curIdx >= 0 ? items[curIdx] : null;
+
+      if (curEl && curEl.tagName === 'INPUT' && curEl.type === 'range' && (cardinal === 'left' || cardinal === 'right')) {
+        const step = Number(curEl.step) || 1;
+        const min = Number(curEl.min);
+        const max = Number(curEl.max);
+        const nextVal = Math.min(max, Math.max(min, Number(curEl.value) + (cardinal === 'right' ? step : -step)));
+        if (nextVal !== Number(curEl.value)) {
+          curEl.value = String(nextVal);
+          curEl.dispatchEvent(new Event('input', { bubbles: true }));
+          sound.cardSelect();
+        }
+        return;
+      }
+
+      const delta = cardinal === 'down' || cardinal === 'right' ? 1 : -1;
+      const nextIdx = nextFocusIndex(curIdx, items.length, delta);
+      if (nextIdx >= 0) {
+        setGpFocus(items[nextIdx]);
+        sound.cardSelect();
+      }
+    },
+    onCameraRotate: (dir) => {
+      if (activeOverlay() || state.won || !renderer) return;
+      renderer.rotateCamera(dir);
+      sound.cardSelect();
+      syncGameplayFocus();
+    },
+    onButtonDown: (btn) => {
+      const splash = $('splash');
+      if (splash && !splash.classList.contains('done') && (btn === BUTTONS.A || btn === BUTTONS.START)) {
+        splash.classList.add('done');
+        return;
+      }
+
+      const overlay = activeOverlay();
+      if (overlay === 'modal') {
+        if (btn === BUTTONS.A) {
+          const target = gpFocusedEl && gpFocusedEl.closest('#modal-win') ? gpFocusedEl : $('btn-win-next');
+          target?.click();
+        } else if (btn === BUTTONS.START) {
+          $('btn-win-next').click();
+        } else if (btn === BUTTONS.B) {
+          $('btn-replay-hole').click();
+        } else if (btn === BUTTONS.Y) {
+          $('btn-share').click();
+        }
+        return;
+      }
+
+      // During the post-sink delay before the win modal slides in, suppress gameplay inputs.
+      if (state.won) {
+        return;
+      }
+
+      if (overlay === 'difficulty' || overlay === 'caddie') {
+        if (btn === BUTTONS.A) {
+          const items = getOverlayFocusables(overlay);
+          const target = gpFocusedEl && items.includes(gpFocusedEl) ? gpFocusedEl : items[0];
+          if (target) {
+            if (target.classList.contains('chip-toggle')) {
+              const cb = target.querySelector('input[type="checkbox"]');
+              if (cb) {
+                cb.checked = !cb.checked;
+                cb.dispatchEvent(new Event('change', { bubbles: true }));
+                sound.cardSelect();
+              }
+            } else {
+              target.click();
+            }
+          }
+        } else if (btn === BUTTONS.B || btn === BUTTONS.START || (btn === BUTTONS.Y && overlay === 'caddie')) {
+          closeDrawers();
+          sound.cardSelect();
+        }
+        return;
+      }
+
+      // Active gameplay controls
+      if (btn === BUTTONS.LB || btn === BUTTONS.RB) {
+        if (!state.level || state.animating || state.won) return;
+        const nextIdx = cycleUnusedCard(state.level.cards.length, state.usedMask, state.selectedCard, btn === BUTTONS.RB ? 1 : -1);
+        if (nextIdx !== null && nextIdx !== state.selectedCard) {
+          selectCard(nextIdx);
+        }
+      } else if (btn === BUTTONS.A) {
+        if (state.animating || state.won || state.selectedCard === null) return;
+        if (state.aimDir === null) {
+          setAimDir(defaultAimDir(), false);
+        } else {
+          playDirection(state.aimDir);
+        }
+      } else if (btn === BUTTONS.B) {
+        undoShot();
+      } else if (btn === BUTTONS.X) {
+        resetHole();
+      } else if (btn === BUTTONS.Y) {
+        $('btn-caddie').click();
+        syncOverlayFocus(true);
+      } else if (btn === BUTTONS.LT) {
+        if (!renderer) return;
+        renderer.rotateCamera(-1);
+        sound.cardSelect();
+        syncGameplayFocus();
+      } else if (btn === BUTTONS.RT) {
+        if (!renderer) return;
+        renderer.rotateCamera(1);
+        sound.cardSelect();
+        syncGameplayFocus();
+      } else if (btn === BUTTONS.START) {
+        $('btn-difficulty').click();
+        syncOverlayFocus(true);
+      }
+    },
+  });
+
+  gamepad.start();
 }
 
 /** Tell the renderer how much of the screen the HUD covers, so the course is framed in what is left. */
@@ -908,6 +1235,7 @@ async function init() {
   buildPresetGrid();
   syncCustomControlsFromPreset(activeConfig());
   bindUI();
+  initGamepad();
 
   try {
     await caddie.load('./models/caddie_net.json');
@@ -931,7 +1259,7 @@ async function init() {
   }, 650);
 
   // Expose debug handle for automated playtesting
-  window.__GAME__ = { state, renderer, caddie, playDirection, selectCard, undoShot, resetHole, startHole };
+  window.__GAME__ = { state, renderer, caddie, gamepad, playDirection, selectCard, undoShot, resetHole, startHole };
 }
 
 init();

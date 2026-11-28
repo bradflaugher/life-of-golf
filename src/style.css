@@ -85,6 +85,27 @@ html, body {
 button, input { font: inherit; color: inherit; }
 button { cursor: pointer; touch-action: manipulation; border: 0; background: none; padding: 0; }
 :focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+.gp-focus {
+  outline: 2.5px solid var(--gold) !important;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--gold) 28%, transparent), var(--shadow-lift);
+}
+.golf-card.gp-focus {
+  outline-offset: 4px;
+  box-shadow: 0 0 0 2.5px var(--gold), 0 0 0 6px color-mix(in srgb, var(--gold) 26%, transparent), 0 20px 30px rgba(22, 48, 31, 0.28);
+}
+.dir-btn.gp-focus {
+  background: var(--accent);
+  border-color: var(--gold);
+  color: var(--on-accent);
+  transform: scale(1.08);
+}
+.caddie-row.gp-focus {
+  background: color-mix(in srgb, var(--gold) 12%, transparent);
+  border-radius: 8px;
+  padding-left: 8px;
+  padding-right: 8px;
+}
 .ico { width: 1.2em; height: 1.2em; flex: 0 0 auto; display: block; stroke-width: 1.6; }
 [data-icon], [data-laurel] { display: inline-flex; }
 .hidden:not(.drawer):not(.modal) { display: none !important; }
