@@ -1439,10 +1439,26 @@ export class GolfRenderer3D {
 
   /**
    * Project a screen-space vector (dx, dy) against the 4 world cardinal directions
-   * as seen by the current isometric camera.
+   * as seen by the current isometric camera (or its target orbit angle mid-rotation).
    */
-  screenVectorToDir(dx, dy) {
+  screenVectorToDir(dx, dy, useTargetAngle = false) {
     const swipe = new THREE.Vector2(dx, -dy).normalize();
+    if (useTargetAngle) {
+      const cos = Math.cos(this.targetOrbitAngle);
+      const sin = Math.sin(this.targetOrbitAngle);
+      let bestDir = 0;
+      let bestDot = -Infinity;
+      for (const d of DIRS) {
+        const sx = d.dx * sin - d.dy * cos;
+        const sy = -d.dx * cos - d.dy * sin;
+        const dot = swipe.x * sx + swipe.y * sy;
+        if (dot > bestDot) {
+          bestDot = dot;
+          bestDir = d.id;
+        }
+      }
+      return bestDir;
+    }
     const origin = new THREE.Vector3(0, 0, 0).project(this.camera);
     let bestDir = 0;
     let bestDot = -Infinity;

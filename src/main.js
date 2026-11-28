@@ -754,7 +754,13 @@ function bindUI() {
   syncFullscreen();
 
   document.querySelectorAll('[data-close]').forEach((btn) => {
-    btn.addEventListener('click', () => $(btn.dataset.close).classList.add('hidden'));
+    btn.addEventListener('click', () => {
+      $(btn.dataset.close).classList.add('hidden');
+      renderHand();
+      if (state.gamepadActive && !activeOverlay()) {
+        syncGameplayFocus();
+      }
+    });
   });
 
   // Custom sliders
@@ -991,7 +997,7 @@ function syncGameplayFocus() {
     document.querySelectorAll('#mobile-dir-pad .dir-btn').forEach((btn) => {
       const dx = parseFloat(btn.dataset.sx);
       const dy = parseFloat(btn.dataset.sy);
-      const dirId = renderer ? renderer.screenVectorToDir(dx, dy) : null;
+      const dirId = renderer ? renderer.screenVectorToDir(dx, dy, true) : null;
       btn.classList.toggle('gp-focus', dirId === state.aimDir);
     });
   }
@@ -1059,7 +1065,7 @@ function initGamepad() {
     },
     onAim: ({ dx, dy }) => {
       if (activeOverlay() || state.animating || state.won || state.selectedCard === null || !renderer) return;
-      const dirId = renderer.screenVectorToDir(dx, dy);
+      const dirId = renderer.screenVectorToDir(dx, dy, true);
       setAimDir(dirId, false);
     },
     onNav: (cardinal) => {
