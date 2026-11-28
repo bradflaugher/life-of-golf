@@ -838,10 +838,14 @@ function bindUI() {
       : `${location.origin}${location.pathname}?seed=${encodeURIComponent(state.level.seed)}&diff=${encodeURIComponent(state.difficultyId)}`;
     const text = `⛳ Life of Golf · ${state.dailyMode ? `Daily ${state.dailyDate}` : `Hole #${state.holeNumber}`}\nSunk in ${strokes} (Par ${par}) · 🔥 Streak ${state.streak}\n${url}`;
     try {
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+        throw new Error('Clipboard API unavailable');
+      }
       await navigator.clipboard.writeText(text);
       showToast('Scorecard copied', 2000, 'gold');
     } catch {
-      showToast(text, 3500);
+      $('btn-share').focus();
+      showToast('Press Enter or tap Share to copy scorecard', 3200, 'warn');
     }
   });
 
@@ -922,17 +926,20 @@ function getOverlayFocusables(overlay) {
   }
   if (overlay === 'difficulty') {
     return [
-      ...document.querySelectorAll(
-        '#drawer-difficulty .preset-btn, #drawer-difficulty input[type="range"], #drawer-difficulty .chip-toggle, #btn-apply-custom, #drawer-difficulty .close-btn'
-      ),
-    ];
+      ...document.querySelectorAll('#drawer-difficulty .preset-btn'),
+      ...document.querySelectorAll('#drawer-difficulty input[type="range"]'),
+      ...document.querySelectorAll('#drawer-difficulty .chip-toggle'),
+      $('btn-apply-custom'),
+      document.querySelector('#drawer-difficulty .close-btn'),
+    ].filter(Boolean);
   }
   if (overlay === 'caddie') {
     return [
-      ...document.querySelectorAll(
-        '#drawer-caddie #btn-caddie-play, #drawer-caddie #btn-caddie-hint, #drawer-caddie .caddie-row, #drawer-caddie .close-btn'
-      ),
-    ];
+      $('btn-caddie-play'),
+      $('btn-caddie-hint'),
+      ...document.querySelectorAll('#drawer-caddie .caddie-row'),
+      document.querySelector('#drawer-caddie .close-btn'),
+    ].filter(Boolean);
   }
   return [];
 }
@@ -998,6 +1005,20 @@ function setAimDir(dirId, silent = false) {
 }
 
 function initGamepad() {
+  let audioUnlockHintShown = false;
+
+  // Unlock Web Audio only on real trusted user activation events (pointerdown / keydown).
+  const unlockAudioFromGesture = () => {
+    if (!sound.muted && (!sound.ctx || sound.ctx.state !== 'running')) {
+      sound.ensure();
+    }
+    if (sound.ctx && sound.ctx.state === 'running') {
+      audioUnlockHintShown = true;
+    }
+  };
+  window.addEventListener('pointerdown', unlockAudioFromGesture, { passive: true });
+  window.addEventListener('keydown', unlockAudioFromGesture);
+
   // Clear controller focus highlights when the player switches back to mouse or touch.
   window.addEventListener(
     'pointerdown',
@@ -1013,7 +1034,10 @@ function initGamepad() {
 
   gamepad = new GamepadController({
     onAnyInput: () => {
-      sound.ensure();
+      if (!sound.muted && (!sound.ctx || sound.ctx.state !== 'running') && !audioUnlockHintShown) {
+        audioUnlockHintShown = true;
+        showToast('Tap or press a key for sound', 2600);
+      }
       if (!state.gamepadActive) {
         state.gamepadActive = true;
         if (activeOverlay()) syncOverlayFocus(true);
@@ -1068,7 +1092,7 @@ function initGamepad() {
       }
     },
     onCameraRotate: (dir) => {
-      if (activeOverlay() || !renderer) return;
+      if (activeOverlay() || state.won || !renderer) return;
       renderer.rotateCamera(dir);
       sound.cardSelect();
       syncGameplayFocus();
@@ -1092,6 +1116,11 @@ function initGamepad() {
         } else if (btn === BUTTONS.Y) {
           $('btn-share').click();
         }
+        return;
+      }
+
+      // During the post-sink delay before the win modal slides in, suppress gameplay inputs.
+      if (state.won) {
         return;
       }
 
