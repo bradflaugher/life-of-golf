@@ -1114,6 +1114,7 @@ export class GolfRenderer3D {
     this.arrowHitMeshes = [];
     this.tileHitMeshes = [];
     this.previewRings = [];
+    this.aimDir = null;
   }
 
   /** World-space sample points along a simulated shot, for the dotted preview. */
@@ -1175,6 +1176,7 @@ export class GolfRenderer3D {
         new THREE.MeshBasicMaterial({ color, transparent: isIdle, opacity: isIdle ? 0.6 : 1 })
       );
       chev.userData.ownMaterial = true;
+      chev.userData.baseColor = color;
       chev.position.z = 0.6;
       if (isRec) {
         chev.scale.setScalar(1.25);
@@ -1183,6 +1185,8 @@ export class GolfRenderer3D {
       arrow.add(chev);
       arrow.userData.chev = chev;
       arrow.userData.outline = outline;
+      arrow.userData.isRec = isRec;
+      arrow.userData.isIdle = isIdle;
 
       // Generous invisible touch target
       const hit = new THREE.Mesh(this.geo.hitArrow, new THREE.MeshBasicMaterial({ visible: false }));
@@ -1239,6 +1243,39 @@ export class GolfRenderer3D {
         tileHit.userData.dirId = d.id;
         this.previewGroup.add(tileHit);
         this.tileHitMeshes.push(tileHit);
+      }
+    }
+    this._applyAimHighlight();
+  }
+
+  /** Highlight the currently aimed direction chevron (used by gamepad aiming). */
+  setAimDirection(dirId) {
+    this.aimDir = dirId;
+    this._applyAimHighlight();
+  }
+
+  _applyAimHighlight() {
+    for (const child of this.arrowGroup.children) {
+      const chev = child.userData.chev;
+      const outline = child.userData.outline;
+      if (!chev || !outline) continue;
+      const aimed = this.aimDir !== null && child.userData.dirId === this.aimDir;
+      const isRec = Boolean(child.userData.isRec);
+      const isIdle = Boolean(child.userData.isIdle);
+      if (aimed) {
+        chev.scale.setScalar(1.38);
+        outline.scale.set(1.56, 0.5, 1.56);
+        chev.material.color.setHex(GUIDE.gold);
+        chev.material.opacity = 1;
+        outline.material.opacity = 0.95;
+      } else {
+        chev.scale.setScalar(isRec ? 1.25 : 1);
+        outline.scale.set(isRec ? 1.42 : 1.18, 0.5, isRec ? 1.42 : 1.18);
+        if (chev.userData.baseColor !== undefined) {
+          chev.material.color.setHex(chev.userData.baseColor);
+        }
+        chev.material.opacity = isIdle ? 0.6 : 1;
+        outline.material.opacity = isIdle ? 0.25 : 0.85;
       }
     }
   }
