@@ -420,7 +420,7 @@ export function simulateShot(level, startPos, card, dirId) {
       });
       events.push('wall_bounce');
       dir = DIR_OPPOSITE[dir];
-      // Consume 1 step on wall bounce only if we'd otherwise infinite-loop, actually Golf Peaks bounces cleanly without losing step unless trapped
+      // Consume 1 step on wall bounce only if we'd otherwise infinite-loop; normally bounce cleanly without losing step unless trapped
       // To prevent infinite bounce between two walls on ice, consume 1 step if on ice or after 4 bounces
       if (cur.terrain === TERRAIN.ICE) {
         rollSteps--;
@@ -456,7 +456,7 @@ export function simulateShot(level, startPos, card, dirId) {
     }
 
     if (next.terrain === TERRAIN.CUP) {
-      // Sinks if ball reaches cup (Golf Peaks allows rolling into cup cleanly!)
+      // Sinks if ball reaches cup (rolling into cup sinks cleanly)
       events.push('sink');
       return { endPos: { x, y }, won: true, hazard: null, stuckInSand: false, path, events };
     }
