@@ -39,13 +39,10 @@ jobs:
 
       - name: Stage public files
         run: |
-          VERSION="${GITHUB_SHA:0:8}"
           mkdir -p _site
           cp index.html favicon.svg favicon.ico favicon-32x32.png apple-touch-icon.png icon-192.png icon-512.png og-image.png site.webmanifest _headers _site/
           cp -r src models vendor _site/
-          sed -i -E "s|(href=\"\./src/style\.css)\"|\1?v=${VERSION}\"|g; s|(src=\"\./src/main\.js)\"|\1?v=${VERSION}\"|g" _site/index.html
-          sed -i -E "s|(from '\./[^']+\.js)'|\1?v=${VERSION}'|g" _site/src/*.js
-          sed -i -E "s|('\./models/caddie_net\.json)'|\1?v=${VERSION}'|g" _site/src/main.js _site/src/caddie.js
+          python3 scripts/fingerprint_assets.py _site
           test -f _site/index.html
           test -f _site/favicon.ico
           test -f _site/favicon-32x32.png
