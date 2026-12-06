@@ -747,6 +747,7 @@ function bindUI() {
   syncMute();
 
   const canFullscreen = () => {
+    if (isFullscreen()) return true;
     const alreadyNativeFs =
       window.matchMedia?.('(display-mode: fullscreen)').matches ||
       window.navigator?.standalone === true;

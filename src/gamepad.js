@@ -209,7 +209,7 @@ export class GamepadController {
    */
   poll(gamepads, nowMs = this._now()) {
     const gp = pickPrimaryGamepad(gamepads);
-    const id = gp ? (gp.id || `gamepad-${gp.index ?? 0}`) : null;
+    const id = gp ? `${gp.index ?? 0}:${gp.id || 'gamepad'}` : null;
 
     if (id !== this._connectedId) {
       this._connectedId = id;
