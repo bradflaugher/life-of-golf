@@ -56,6 +56,22 @@ let renderer = null;
 let gamepad = null;
 let gpFocusedEl = null;
 let toastTimer = null;
+let dockHintTimer = null;
+
+function wakeDockHint() {
+  const el = $('dock-hint');
+  if (!el) return;
+  el.classList.remove('is-dimmed');
+  clearTimeout(dockHintTimer);
+  dockHintTimer = setTimeout(() => el.classList.add('is-dimmed'), 6000);
+}
+
+function setGamepadUiActive(active) {
+  const changed = state.gamepadActive !== active;
+  state.gamepadActive = active;
+  document.body.classList.toggle('gamepad-active', active);
+  if (changed) wakeDockHint();
+}
 
 function loadPrefs() {
   try {
@@ -887,20 +903,6 @@ function bindUI() {
   });
 
   // Keyboard controls
-  let dockHintTimer = null;
-  const wakeDockHint = () => {
-    const el = $('dock-hint');
-    if (!el) return;
-    el.classList.remove('is-dimmed');
-    clearTimeout(dockHintTimer);
-    dockHintTimer = setTimeout(() => el.classList.add('is-dimmed'), 6000);
-  };
-  const setGamepadUiActive = (active) => {
-    const changed = state.gamepadActive !== active;
-    state.gamepadActive = active;
-    document.body.classList.toggle('gamepad-active', active);
-    if (changed) wakeDockHint();
-  };
   wakeDockHint();
 
   window.addEventListener('keydown', (e) => {

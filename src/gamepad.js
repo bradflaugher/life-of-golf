@@ -150,11 +150,14 @@ export function nextFocusIndex(currentIndex, count, delta = 1) {
  */
 export function pickPrimaryGamepad(gamepads) {
   if (!gamepads) return null;
+  let fallback = null;
   for (let i = 0; i < gamepads.length; i++) {
     const gp = gamepads[i];
-    if (gp && gp.connected !== false) return gp;
+    if (!gp || gp.connected === false) continue;
+    if (gp.mapping === 'standard') return gp;
+    if (!fallback) fallback = gp;
   }
-  return null;
+  return fallback;
 }
 
 /**
@@ -327,8 +330,8 @@ export class GamepadController {
     this._running = true;
     const step = () => {
       if (!this._running) return;
-      this.poll(this._getGamepads(), this._now());
       this._rafId = this._raf(step);
+      this.poll(this._getGamepads(), this._now());
     };
     this._rafId = this._raf(step);
   }
