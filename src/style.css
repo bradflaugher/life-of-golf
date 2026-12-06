@@ -205,6 +205,12 @@ button { cursor: pointer; touch-action: manipulation; border: 0; background: non
   }
 }
 
+.dock-btn.confirming {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
 /* ---------- Scorecard: four figures and a name, set in type ---------- */
 .scoreboard {
   align-self: center;
