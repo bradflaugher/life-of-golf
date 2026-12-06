@@ -887,7 +887,29 @@ function bindUI() {
   });
 
   // Keyboard controls
+  let dockHintTimer = null;
+  const wakeDockHint = () => {
+    const el = $('dock-hint');
+    if (!el) return;
+    el.classList.remove('is-dimmed');
+    clearTimeout(dockHintTimer);
+    dockHintTimer = setTimeout(() => el.classList.add('is-dimmed'), 6000);
+  };
+  const setGamepadUiActive = (active) => {
+    const changed = state.gamepadActive !== active;
+    state.gamepadActive = active;
+    document.body.classList.toggle('gamepad-active', active);
+    if (changed) wakeDockHint();
+  };
+  wakeDockHint();
+
   window.addEventListener('keydown', (e) => {
+    if (state.gamepadActive) {
+      setGamepadUiActive(false);
+      state.aimDir = null;
+      clearGpFocus();
+      if (renderer) renderer.setAimDirection(null);
+    }
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
     if (e.key >= '1' && e.key <= '9') {
       const idx = parseInt(e.key, 10) - 1;
@@ -1061,7 +1083,7 @@ function initGamepad() {
     'pointerdown',
     () => {
       if (!state.gamepadActive) return;
-      state.gamepadActive = false;
+      setGamepadUiActive(false);
       state.aimDir = null;
       clearGpFocus();
       if (renderer) renderer.setAimDirection(null);
@@ -1076,19 +1098,19 @@ function initGamepad() {
         showToast('Tap or press a key for sound', 2600);
       }
       if (!state.gamepadActive) {
-        state.gamepadActive = true;
+        setGamepadUiActive(true);
         if (activeOverlay()) syncOverlayFocus(true);
         else syncGameplayFocus();
       }
     },
     onConnectionChange: (connected) => {
       if (connected) {
-        state.gamepadActive = true;
+        setGamepadUiActive(true);
         showToast('Controller connected', 1800, 'gold');
         if (activeOverlay()) syncOverlayFocus(true);
         else syncGameplayFocus();
       } else {
-        state.gamepadActive = false;
+        setGamepadUiActive(false);
         state.aimDir = null;
         clearGpFocus();
         if (renderer) renderer.setAimDirection(null);
