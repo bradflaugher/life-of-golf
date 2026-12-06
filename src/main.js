@@ -181,6 +181,7 @@ function holeKey(level) {
 }
 
 function startHole(seedOverride = null) {
+  disarmSkipHole();
   state.animating = false;
   state.won = false;
   state.usedMask = 0;
@@ -431,9 +432,37 @@ function setLineClosed(closed) {
   $('btn-undo').classList.toggle('attn', closed);
 }
 
+let skipConfirmTimer = null;
+
+function setSkipHoleLabel(text) {
+  const btn = $('btn-new-hole');
+  if (!btn) return;
+  const textNode = [...btn.childNodes].find((n) => n.nodeType === Node.TEXT_NODE);
+  if (textNode) textNode.textContent = text;
+}
+
+function disarmSkipHole() {
+  if (!skipConfirmTimer) return;
+  clearTimeout(skipConfirmTimer);
+  skipConfirmTimer = null;
+  const btn = $('btn-new-hole');
+  if (btn) btn.classList.remove('confirming');
+  setSkipHoleLabel('Skip');
+}
+
 /** Move on to the next hole. startHole breaks the streak if this one was left unsolved. */
-function advanceHole() {
+function advanceHole(force = false) {
   if (state.animating) return;
+  const unsolved = !state.won && !state.holeDone;
+  if (!force && unsolved && !skipConfirmTimer) {
+    const btn = $('btn-new-hole');
+    if (btn) btn.classList.add('confirming');
+    setSkipHoleLabel('Skip?');
+    showToast('Tap Skip again to move to the next hole', 4000);
+    skipConfirmTimer = setTimeout(disarmSkipHole, 4000);
+    return;
+  }
+  disarmSkipHole();
   state.dailyMode = false;
   state.dailyDate = null;
   state.holeNumber += 1;
@@ -501,6 +530,7 @@ function handleWin() {
 }
 
 function undoShot() {
+  disarmSkipHole();
   if (state.animating || state.history.length === 0) return;
   const prev = state.history.pop();
   state.won = false;
@@ -520,6 +550,7 @@ function undoShot() {
 }
 
 function resetHole() {
+  disarmSkipHole();
   if (state.animating || !state.level) return;
   state.won = false;
   $('modal-win').classList.add('hidden');
@@ -658,7 +689,7 @@ function bindUI() {
 
   $('btn-undo').addEventListener('click', undoShot);
   $('btn-reset').addEventListener('click', resetHole);
-  $('btn-new-hole').addEventListener('click', advanceHole);
+  $('btn-new-hole').addEventListener('click', () => advanceHole(false));
 
   $('btn-daily').addEventListener('click', () => {
     state.dailyMode = true;
@@ -832,7 +863,7 @@ function bindUI() {
   });
 
   // Victory modal buttons
-  $('btn-win-next').addEventListener('click', advanceHole);
+  $('btn-win-next').addEventListener('click', () => advanceHole(true));
 
   $('btn-replay-hole').addEventListener('click', resetHole);
 
@@ -878,7 +909,7 @@ function bindUI() {
     } else if (e.key === 'r' || e.key === 'R') {
       resetHole();
     } else if (e.key === 'n' || e.key === 'N') {
-      advanceHole();
+      advanceHole(false);
     } else if (e.key === 'q' || e.key === 'Q') {
       renderer.rotateCamera(-1);
     } else if (e.key === 'e' || e.key === 'E') {
