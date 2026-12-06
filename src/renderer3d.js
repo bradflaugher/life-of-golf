@@ -27,8 +27,10 @@ const SPRING_CAP_Y = 0.17;
 const SPRING_CAP_RADIUS = 0.3;
 const CAM_RADIUS = 16;
 const CAM_Y = 12.2;
-const CAM_ELEV_SIN = CAM_Y / Math.hypot(CAM_RADIUS, CAM_Y);
-const CAM_ELEV_COS = CAM_RADIUS / Math.hypot(CAM_RADIUS, CAM_Y);
+const CAM_DIST = Math.hypot(CAM_RADIUS, CAM_Y);
+const DEFAULT_CAM_ELEV = Math.atan2(CAM_Y, CAM_RADIUS);
+const CAM_ELEV_SIN = CAM_Y / CAM_DIST;
+const CAM_ELEV_COS = CAM_RADIUS / CAM_DIST;
 
 // Aim guides: white for a clean shot, gold for the cup or a hint, coral for trouble.
 const GUIDE = {
@@ -294,6 +296,8 @@ export class GolfRenderer3D {
     this.orbitIndex = 0; // 0..3 (90 deg increments around Y)
     this.orbitAngle = Math.PI / 4;
     this.targetOrbitAngle = Math.PI / 4;
+    this.elevation = DEFAULT_CAM_ELEV;
+    this.targetElevation = DEFAULT_CAM_ELEV;
 
     // Lights: one soft key with shadows, sky fill, a cool kicker
     this.hemi = new THREE.HemisphereLight(0xffffff, 0xb9c2c8, 1.2);
@@ -817,8 +821,36 @@ export class GolfRenderer3D {
   }
 
   rotateCamera(delta = 1) {
-    this.orbitIndex = (this.orbitIndex + delta + 4) % 4;
-    this.targetOrbitAngle += delta * (Math.PI / 2);
+    const snapped = Math.round((this.targetOrbitAngle - Math.PI / 4) / (Math.PI / 2));
+    this.targetOrbitAngle = Math.PI / 4 + (snapped + delta) * (Math.PI / 2);
+    this.orbitIndex = THREE.MathUtils.euclideanModulo(snapped + delta, 4);
+    this.targetElevation = DEFAULT_CAM_ELEV;
+    if (this.reducedMotion) {
+      this.orbitAngle = this.targetOrbitAngle;
+      this.elevation = this.targetElevation;
+    }
+  }
+
+  orbitCamera(dx, dy, dt = 1 / 60) {
+    this.targetOrbitAngle += dx * 2.4 * dt;
+    this.targetElevation = THREE.MathUtils.clamp(this.targetElevation + dy * 1.2 * dt, 0.46, 0.98);
+    const snapped = Math.round((this.targetOrbitAngle - Math.PI / 4) / (Math.PI / 2));
+    this.orbitIndex = THREE.MathUtils.euclideanModulo(snapped, 4);
+    if (this.reducedMotion) {
+      this.orbitAngle = this.targetOrbitAngle;
+      this.elevation = this.targetElevation;
+    }
+  }
+
+  resetCamera() {
+    const snapped = Math.round((this.targetOrbitAngle - Math.PI / 4) / (Math.PI / 2));
+    this.targetOrbitAngle = Math.PI / 4 + snapped * (Math.PI / 2);
+    this.orbitIndex = THREE.MathUtils.euclideanModulo(snapped, 4);
+    this.targetElevation = DEFAULT_CAM_ELEV;
+    if (this.reducedMotion) {
+      this.orbitAngle = this.targetOrbitAngle;
+      this.elevation = this.targetElevation;
+    }
   }
 
   gridToWorld(gx, gy, elev = 0) {
@@ -1544,12 +1576,14 @@ export class GolfRenderer3D {
     if (useTargetAngle) {
       const cos = Math.cos(this.targetOrbitAngle);
       const sin = Math.sin(this.targetOrbitAngle);
+      const sinElev = Math.sin(this.targetElevation);
       let bestDir = 0;
       let bestDot = -Infinity;
       for (const d of DIRS) {
         const sx = d.dx * sin - d.dy * cos;
-        const sy = -d.dx * cos - d.dy * sin;
-        const dot = swipe.x * sx + swipe.y * sy;
+        const sy = (-d.dx * cos - d.dy * sin) * sinElev;
+        const len = Math.hypot(sx, sy) || 1;
+        const dot = (swipe.x * sx + swipe.y * sy) / len;
         if (dot > bestDot) {
           bestDot = dot;
           bestDir = d.id;
@@ -1588,17 +1622,25 @@ export class GolfRenderer3D {
       }
     }
 
-    // Smooth camera orbit
-    this.orbitAngle = THREE.MathUtils.damp(this.orbitAngle, this.targetOrbitAngle, 8, dt);
+    // Smooth camera orbit & elevation
+    if (still) {
+      this.orbitAngle = this.targetOrbitAngle;
+      this.elevation = this.targetElevation;
+    } else {
+      this.orbitAngle = THREE.MathUtils.damp(this.orbitAngle, this.targetOrbitAngle, 10, dt);
+      this.elevation = THREE.MathUtils.damp(this.elevation, this.targetElevation, 10, dt);
+    }
     const shakeAmt = still ? 0 : this.shake;
     const shakeX = shakeAmt > 0 ? (Math.random() - 0.5) * shakeAmt * 0.2 : 0;
     const shakeY = shakeAmt > 0 ? (Math.random() - 0.5) * shakeAmt * 0.2 : 0;
     this.shake = Math.max(0, this.shake - dt * 3.5);
 
+    const horiz = Math.cos(this.elevation) * CAM_DIST;
+    const camY = Math.sin(this.elevation) * CAM_DIST;
     this.camera.position.set(
-      Math.cos(this.orbitAngle) * CAM_RADIUS + shakeX,
-      CAM_Y + shakeY,
-      Math.sin(this.orbitAngle) * CAM_RADIUS
+      Math.cos(this.orbitAngle) * horiz + shakeX,
+      camY + shakeY,
+      Math.sin(this.orbitAngle) * horiz
     );
     this.camera.lookAt(0, 0, 0);
 

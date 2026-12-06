@@ -1128,16 +1128,24 @@ function initGamepad() {
         sound.cardSelect();
       }
     },
-    onCameraRotate: (dir) => {
-      if (activeOverlay() || state.won || !renderer) return;
-      renderer.rotateCamera(dir);
-      sound.cardSelect();
+    onCameraOrbit: (dx, dy, dt) => {
+      const splash = $('splash');
+      if ((splash && !splash.classList.contains('done')) || activeOverlay() || state.won || !renderer) return;
+      renderer.orbitCamera(dx, dy, dt);
       syncGameplayFocus();
     },
     onButtonDown: (btn) => {
       const splash = $('splash');
       if (splash && !splash.classList.contains('done') && (btn === BUTTONS.A || btn === BUTTONS.START)) {
         splash.classList.add('done');
+        return;
+      }
+      if (btn === BUTTONS.R3) {
+        if ((!splash || splash.classList.contains('done')) && !activeOverlay() && !state.won && renderer) {
+          renderer.resetCamera();
+          sound.cardSelect();
+          syncGameplayFocus();
+        }
         return;
       }
 
