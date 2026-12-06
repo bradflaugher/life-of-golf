@@ -6,10 +6,13 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
+  BALL_RADIUS,
   DIRS,
+  HEDGE_HALF_WIDTH,
   TERRAIN,
   RAMP_DIR,
   CONV_DIR,
+  getTile,
   simulateShot,
 } from './engine.js';
 
@@ -17,7 +20,11 @@ const TILE_SIZE = 1.0;
 const ELEV_STEP = 0.42;
 const BASE_THICKNESS = 0.65;
 const CAP_H = 0.1;
-const BALL_R = 0.2;
+const BALL_R = BALL_RADIUS * TILE_SIZE;
+const WATER_DEPTH = 0.12;
+const SAND_DEPTH = 0.04;
+const SPRING_CAP_Y = 0.17;
+const SPRING_CAP_RADIUS = 0.3;
 const CAM_RADIUS = 16;
 const CAM_Y = 12.2;
 const CAM_ELEV_SIN = CAM_Y / Math.hypot(CAM_RADIUS, CAM_Y);
@@ -359,11 +366,11 @@ export class GolfRenderer3D {
     this.geo = {
       cap: new THREE.BoxGeometry(s, CAP_H, s),
       overlay: new THREE.PlaneGeometry(s * 0.9, s * 0.9).rotateX(-Math.PI / 2),
-      hedge: new RoundedBoxGeometry(0.82, 0.56, 0.82, 4, 0.14),
+      hedge: new RoundedBoxGeometry(HEDGE_HALF_WIDTH * 2, 0.56, HEDGE_HALF_WIDTH * 2, 4, 0.14),
       topiary: new THREE.SphereGeometry(0.27, 24, 16),
       stal: new THREE.ConeGeometry(s * 0.71, 1, 4).rotateY(Math.PI / 4).rotateX(Math.PI).translate(0, -0.5, 0),
       stem: new THREE.CylinderGeometry(0.1, 0.13, 0.2, 20).translate(0, 0.1, 0),
-      shroom: new THREE.SphereGeometry(0.3, 28, 14, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.72, 1),
+      shroom: new THREE.SphereGeometry(SPRING_CAP_RADIUS, 28, 14, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.72, 1),
       spot: new THREE.SphereGeometry(0.05, 12, 8).scale(1, 0.5, 1),
       stoneRing: new THREE.TorusGeometry(0.31, 0.07, 12, 32).rotateX(Math.PI / 2).scale(1, 0.7, 1),
       portalDisc: new THREE.CircleGeometry(0.25, 32).rotateX(-Math.PI / 2),
@@ -884,7 +891,7 @@ export class GolfRenderer3D {
         const isSand = cell.terrain === TERRAIN.SAND;
         const isRamp = RAMP_DIR[cell.terrain] !== undefined;
         const isConv = CONV_DIR[cell.terrain] !== undefined;
-        const sink = isWater ? 0.12 : isSand ? 0.04 : 0;
+        const sink = isWater ? WATER_DEPTH : isSand ? SAND_DEPTH : 0;
         const topY = pos.y - sink;
         const capBottom = isRamp ? topY : topY - CAP_H;
 
@@ -956,7 +963,7 @@ export class GolfRenderer3D {
           stem.castShadow = true;
           shroom.add(stem);
           const cap = new THREE.Mesh(this.geo.shroom, m.shroomCap);
-          cap.position.y = 0.17;
+          cap.position.y = SPRING_CAP_Y;
           cap.castShadow = true;
           shroom.add(cap);
           for (let i = 0; i < 5; i++) {
@@ -1090,6 +1097,7 @@ export class GolfRenderer3D {
     this.ballPos = { x: gx, y: gy };
     this.ballElev = elev;
     const p = this.gridToWorld(gx, gy, elev);
+    p.y = this.surfaceY(gx, gy) ?? p.y;
     this.ballGroup.position.set(p.x, p.y + BALL_R, p.z);
     this.ballGroup.scale.set(1, 1, 1);
     this.ballShadow.position.set(p.x, p.y + 0.015, p.z);
@@ -1097,6 +1105,100 @@ export class GolfRenderer3D {
     this.ballShadow.visible = true;
     this.ballPop = 1;
     this.trailHistory.length = 0;
+  }
+
+  surfaceY(x, y, gx = Math.round(x), gy = Math.round(y), overflight = false) {
+    const { terrain, elev } = getTile(this.level, gx, gy);
+    const base = elev * ELEV_STEP;
+    const dx = x - gx;
+    const dy = y - gy;
+    if (terrain === TERRAIN.VOID) return null;
+    if (terrain === TERRAIN.WATER) return base - WATER_DEPTH;
+    if (terrain === TERRAIN.SAND) return base - SAND_DEPTH;
+    if (RAMP_DIR[terrain] !== undefined) {
+      const up = DIRS[RAMP_DIR[terrain]];
+      return base + ELEV_STEP * THREE.MathUtils.clamp(0.5 + dx * up.dx + dy * up.dy, 0, 1);
+    }
+    if (terrain === TERRAIN.SPRING) {
+      const radius = Math.hypot(dx, dy) / (SPRING_CAP_RADIUS + BALL_RADIUS);
+      // Account for the ball reaching the cap before its center reaches it.
+      return base + (SPRING_CAP_Y + SPRING_CAP_RADIUS * 0.72) * Math.sqrt(Math.max(0, 1 - radius ** 2));
+    }
+    if (terrain === TERRAIN.PORTAL_A || terrain === TERRAIN.PORTAL_B) {
+      const rim = 1 - THREE.MathUtils.smoothstep(Math.abs(Math.hypot(dx, dy) - 0.31), 0, 0.16);
+      return base + 0.02 + 0.07 * rim;
+    }
+    if (overflight && terrain === TERRAIN.WALL && Math.max(Math.abs(dx), Math.abs(dy)) <= HEDGE_HALF_WIDTH) {
+      return base + (hash2(gx * 2.7, gy * 4.9) > 0.45 ? 0.97 : 0.55);
+    }
+    return base;
+  }
+
+  shotMotion(seg) {
+    const { from, to, type } = seg;
+    const p0 = this.gridToWorld(from.x, from.y, seg.fromElev);
+    const p1 = this.gridToWorld(to.x, to.y, seg.toElev);
+    const flight = type === 'arc' || type === 'spring' || type === 'impact' || type === 'rebound';
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const distance = Math.hypot(dx, dy);
+    if (type !== 'rebound') p0.y = this.surfaceY(from.x, from.y) ?? p0.y;
+    if (type !== 'impact' && type !== 'fall') p1.y = this.surfaceY(to.x, to.y) ?? p1.y;
+
+    const lerp = THREE.MathUtils.lerp;
+    let heightAt = (u) => lerp(p0.y, p1.y, u);
+    if (flight) {
+      let peak = type === 'rebound' ? 0.18 + distance * 0.06
+        : type === 'impact' ? 0.16 + distance * 0.3
+          : seg.high ? 1.55 : type === 'spring' ? 1.35 : 0.95;
+      // The rules check the landing tile. Raise the visual arc where necessary
+      // to clear intervening terrain and the lip of a legal uphill landing.
+      const samples = Math.ceil(distance * 32);
+      const dir = DIRS[seg.dir];
+      const offsets = [-BALL_RADIUS, -BALL_RADIUS / 2, 0, BALL_RADIUS / 2, BALL_RADIUS];
+      for (let i = 1; i < samples; i++) {
+        const u = i / samples;
+        for (const offset of offsets) {
+          const x = lerp(from.x, to.x, u) + dir.dx * offset;
+          const y = lerp(from.y, to.y, u) + dir.dy * offset;
+          const surface = this.surfaceY(x, y, Math.round(x), Math.round(y), true);
+          if (surface === null) continue;
+          const clearance = surface - BALL_R + Math.sqrt(BALL_R ** 2 - (offset * TILE_SIZE) ** 2);
+          peak = Math.max(peak, (clearance - lerp(p0.y, p1.y, u)) / (4 * u * (1 - u)));
+        }
+      }
+      heightAt = (u) => lerp(p0.y, p1.y, u) + peak * 4 * u * (1 - u);
+    } else if (type === 'fall') {
+      const edgeY = this.surfaceY(from.x + dx / 2, from.y + dy / 2, from.x, from.y);
+      heightAt = (u) => u < 0.5 ? lerp(p0.y, edgeY, 2 * u) : lerp(edgeY, p1.y, (2 * u - 1) ** 2);
+    } else if (type === 'bounce' || type === 'bump') {
+      heightAt = (u) => this.surfaceY(lerp(from.x, to.x, u), lerp(from.y, to.y, u)) ?? p0.y;
+    } else if (distance > 0 && type !== 'teleport') {
+      const edgeX = (from.x + to.x) / 2;
+      const edgeY = (from.y + to.y) / 2;
+      const edgeFrom = this.surfaceY(edgeX, edgeY, from.x, from.y);
+      const edgeTo = this.surfaceY(edgeX, edgeY, to.x, to.y);
+      heightAt = (u) => {
+        const x = lerp(from.x, to.x, u);
+        const y = lerp(from.y, to.y, u);
+        const tile = u < 0.5 ? from : to;
+        const surface = this.surfaceY(x, y, tile.x, tile.y) ?? p1.y;
+        if (edgeFrom > edgeTo && u >= 0.5) {
+          return Math.max(surface, lerp(edgeFrom, p1.y, (2 * u - 1) ** 2));
+        }
+        if (edgeTo > edgeFrom && u < 0.5) {
+          const contact = 0.5 - BALL_RADIUS;
+          return surface + (edgeTo - edgeFrom) * THREE.MathUtils.smoothstep(u, 0.08, contact);
+        }
+        return surface;
+      };
+    }
+
+    return {
+      distance,
+      flight,
+      at: (u) => new THREE.Vector3(lerp(p0.x, p1.x, u), heightAt(u) + BALL_R, lerp(p0.z, p1.z, u)),
+    };
   }
 
   clearArrows() {
@@ -1122,21 +1224,12 @@ export class GolfRenderer3D {
     const pts = [];
     for (const seg of sim.path) {
       if (seg.type === 'teleport' || seg.type === 'bump' || seg.type === 'bounce') continue;
-      const p0 = this.gridToWorld(seg.from.x, seg.from.y, seg.fromElev);
-      const p1 = this.gridToWorld(seg.to.x, seg.to.y, seg.toElev);
-      const arc = seg.type === 'arc' || seg.type === 'spring' || seg.type === 'bounce_arc';
-      const dist = Math.hypot(p1.x - p0.x, p1.z - p0.z);
-      const steps = Math.max(2, Math.round(dist * (arc ? 3.2 : 2.5)));
-      const peak = seg.type === 'bounce_arc' ? 0.55 : seg.high ? 1.55 : seg.type === 'spring' ? 1.35 : 0.95;
+      const motion = this.shotMotion(seg);
+      const steps = Math.max(2, Math.round(motion.distance * (motion.flight ? 3.2 : 2.5)));
       for (let i = 1; i <= steps; i++) {
         const u = i / steps;
-        if (seg.type === 'fall' && u > 0.6) break;
-        const lift = arc ? Math.sin(u * Math.PI) * peak : 0;
-        pts.push(new THREE.Vector3(
-          THREE.MathUtils.lerp(p0.x, p1.x, u),
-          THREE.MathUtils.lerp(p0.y, p1.y, u) + 0.1 + lift,
-          THREE.MathUtils.lerp(p0.z, p1.z, u)
-        ));
+        if (seg.type === 'fall' && u > 0.6 && i > 1) break;
+        pts.push(motion.at(u));
       }
     }
     return pts;
@@ -1221,6 +1314,7 @@ export class GolfRenderer3D {
       if (!sim.hazard && moved) {
         const endElev = this.level.grid[sim.endPos.y][sim.endPos.x].elev;
         const ep = this.gridToWorld(sim.endPos.x, sim.endPos.y, endElev);
+        ep.y = this.surfaceY(sim.endPos.x, sim.endPos.y) ?? ep.y;
         const halo = new THREE.Mesh(
           this.geo.ring,
           new THREE.MeshBasicMaterial({ color: GUIDE.key, transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthWrite: false })
@@ -1295,9 +1389,13 @@ export class GolfRenderer3D {
         const end = simResult.endPos;
         const elev = this.level.grid[end.y][end.x].elev;
         segments.push({ type: 'sink', from: end, to: end, fromElev: elev, toElev: elev });
+      } else if (simResult.hazard === 'water') {
+        const last = segments.at(-1);
+        segments.push({ type: 'splash', from: last.to, to: last.to, fromElev: last.toElev, toElev: last.toElev });
       }
       this.animQueue = {
         segments,
+        motions: segments.map((seg) => this.shotMotion(seg)),
         index: 0,
         t: 0,
         simResult,
@@ -1579,7 +1677,7 @@ export class GolfRenderer3D {
     }
 
     // Shot animation
-    if (this.animQueue) {
+    if (this.animQueue && this.animQueue.segments[this.animQueue.index].type !== 'teleport' && this.ballGroup.scale.x > 0.5) {
       this.stepAnimation(dt);
     }
 
@@ -1631,6 +1729,7 @@ export class GolfRenderer3D {
   stepAnimation(dt) {
     const q = this.animQueue;
     const seg = q.segments[q.index];
+    const motion = q.motions[q.index];
     const durMap = {
       roll: 0.19,
       slide: 0.12,
@@ -1640,81 +1739,73 @@ export class GolfRenderer3D {
       spring: 0.44,
       bounce: 0.16,
       bump: 0.18,
-      bounce_arc: 0.36,
+      impact: 0.27 + motion.distance * 0.1,
+      rebound: 0.3 + motion.distance * 0.08,
       teleport: 0.26,
       fall: 0.35,
       sink: 0.24,
+      splash: 0.23,
     };
     const dur = durMap[seg.type] || 0.2;
     q.t += dt / dur;
 
-    const p0 = this.gridToWorld(seg.from.x, seg.from.y, seg.fromElev);
-    const p1 = this.gridToWorld(seg.to.x, seg.to.y, seg.toElev);
     const u = Math.min(1, q.t);
+    if (seg.type === 'spring' || seg.launch === 'spring') {
+      this.shotFeedback(q, 'spring', motion.at(0), 0xffffff, 8, 1.8);
+    }
 
-    if (seg.type === 'arc' || seg.type === 'spring') {
-      const peak = seg.high ? 1.55 : seg.type === 'spring' ? 1.35 : 0.95;
-      const x = THREE.MathUtils.lerp(p0.x, p1.x, u);
-      const z = THREE.MathUtils.lerp(p0.z, p1.z, u);
-      const baseY = THREE.MathUtils.lerp(p0.y, p1.y, u);
-      const arcY = Math.sin(u * Math.PI) * peak;
-      this.ballGroup.position.set(x, baseY + BALL_R + arcY, z);
-      this.ballShadow.position.set(x, baseY + 0.015, z);
-      const shScale = Math.max(0.35, 1 - arcY * 0.4);
-      this.ballShadow.scale.setScalar(shScale);
-    } else if (seg.type === 'bounce' || seg.type === 'bump' || seg.type === 'bounce_arc') {
-      const tri = u < 0.5 ? u * 2 : (1 - u) * 2;
-      const x = THREE.MathUtils.lerp(p0.x, p1.x, tri);
-      const z = THREE.MathUtils.lerp(p0.z, p1.z, tri);
-      const arcY = seg.type === 'bounce_arc' ? Math.sin(u * Math.PI) * 0.55 : 0;
-      this.ballGroup.position.set(x, p0.y + BALL_R + arcY, z);
-      this.ballShadow.position.set(x, p0.y + 0.015, z);
-      if (u >= 0.5 && !q.firedEvents.has(`b-${q.index}`)) {
-        q.firedEvents.add(`b-${q.index}`);
+    let progress = u;
+    let scale = 1;
+    let depth = 0;
+    if (seg.type === 'bounce' || seg.type === 'bump') {
+      progress = u < 0.5 ? u * 2 : (2 - u * 2) ** 2;
+      if (u >= 0.5 && !q.firedEvents.has(`bounce-${q.index}`)) {
         this.shake = 0.3;
-        this.spawnParticles(this.ballGroup.position, 0xffffff, 6, 1.4);
-        if (q.onEvent) q.onEvent('bounce');
+        this.shotFeedback(q, 'bounce', motion.at(1), 0xffffff, 6, 1.4);
       }
+    } else if (seg.type === 'rebound') {
+      progress = u * (2 - u);
     } else if (seg.type === 'teleport') {
-      const half = u < 0.5;
-      const scale = half ? 1 - u * 2 : (u - 0.5) * 2;
-      const pos = half ? p0 : p1;
-      this.ballGroup.position.set(pos.x, pos.y + BALL_R, pos.z);
-      this.ballGroup.scale.setScalar(Math.max(0.05, scale));
-      this.ballShadow.position.set(pos.x, pos.y + 0.015, pos.z);
-      if (!half && !q.firedEvents.has(`tp-${q.index}`)) {
-        q.firedEvents.add(`tp-${q.index}`);
+      progress = u < 0.5 ? 0 : 1;
+      scale = THREE.MathUtils.smoothstep(Math.abs(1 - u * 2), 0.28, 1);
+      if (progress === 1 && !q.firedEvents.has(`portal-${q.index}`)) {
         this.trailHistory.length = 0;
-        this.spawnParticles(p0, 0xd6fff8, 10, 2.0);
-        this.spawnParticles(p1, 0xfff1d6, 12, 2.2);
-        if (q.onEvent) q.onEvent('portal');
+        this.spawnParticles(motion.at(0), 0xd6fff8, 10, 2.0);
+        this.shotFeedback(q, 'portal', motion.at(1), 0xfff1d6, 12, 2.2);
       }
     } else if (seg.type === 'sink') {
-      // Drop into the cup
-      const e = u * u;
-      this.ballGroup.position.set(p1.x, p1.y + BALL_R - e * 0.3, p1.z);
-      this.ballGroup.scale.setScalar(1 - e * 0.4);
-      this.ballShadow.visible = false;
-    } else {
-      const x = THREE.MathUtils.lerp(p0.x, p1.x, u);
-      const z = THREE.MathUtils.lerp(p0.z, p1.z, u);
-      const y = THREE.MathUtils.lerp(p0.y, p1.y, u);
-      this.ballGroup.position.set(x, y + BALL_R, z);
-      this.ballShadow.position.set(x, y + 0.015, z);
-      this.ballShadow.scale.setScalar(1);
-      if (seg.type === 'fall') this.ballGroup.scale.setScalar(Math.max(0.05, 1 - u * 0.9));
+      depth = 0.3 * u * u;
+      scale = 1 - u * u * 0.4;
+    } else if (seg.type === 'splash') {
+      this.shotFeedback(q, 'water', motion.at(0), 0xd8f3ff, 18, 2.6);
+      depth = 0.32 * u;
+      scale = 1 - u;
+    } else if (q.simResult.hazard === 'void' && q.index === q.segments.length - 1) {
+      scale = 1 - THREE.MathUtils.smoothstep(u, 0.55, 1);
+    }
+
+    const pos = motion.at(progress);
+    pos.y -= depth;
+    this.ballGroup.position.copy(pos);
+    this.ballGroup.scale.setScalar(scale);
+    const gx = pos.x / TILE_SIZE + (this.level.width - 1) / 2;
+    const gy = pos.z / TILE_SIZE + (this.level.height - 1) / 2;
+    const ground = this.surfaceY(gx, gy);
+    this.ballShadow.visible = ground !== null && seg.type !== 'sink' && seg.type !== 'splash';
+    if (this.ballShadow.visible) {
+      this.ballShadow.position.set(pos.x, ground + 0.015, pos.z);
+      this.ballShadow.scale.setScalar(scale * Math.max(0.35, 1 - (pos.y - BALL_R - ground) * 0.4));
     }
 
     if (q.t >= 1) {
+      if (seg.type === 'impact') {
+        this.shake = 0.3;
+        this.shotFeedback(q, 'bounce', pos, 0xffffff, 8, 1.6);
+      }
       q.index++;
       q.t = 0;
 
-      // Per-segment arrival feedback
-      if (seg.type === 'spring') {
-        this.spawnParticles(p0, 0xffffff, 8, 1.8);
-        if (q.onEvent) q.onEvent('spring');
-      }
-      if (seg.type === 'slide' && !q.firedEvents.has('ice')) {
+      if (seg.onIce && !q.firedEvents.has('ice')) {
         q.firedEvents.add('ice');
         if (q.onEvent) q.onEvent('ice');
       }
@@ -1728,10 +1819,11 @@ export class GolfRenderer3D {
 
         if (res.hazard === 'water' || res.hazard === 'void') {
           this.shake = 0.4;
-          this.spawnParticles(this.ballGroup.position, res.hazard === 'water' ? 0xd8f3ff : 0xffffff, 18, 2.6);
-          if (q.onEvent) q.onEvent('water');
+          if (res.hazard === 'void') this.shotFeedback(q, 'water', pos, 0xffffff, 18, 2.6);
           this.placeBallImmediate(res.endPos.x, res.endPos.y, endTile.elev);
-          this.ballPop = 0; // respawn pop
+          this.ballGroup.scale.setScalar(0);
+          this.ballShadow.scale.setScalar(0);
+          this.ballPop = 0;
         } else if (res.won) {
           this.shake = 0.25;
           this.spawnVictoryConfetti(res.endPos.x, res.endPos.y, endTile.elev);
@@ -1749,5 +1841,13 @@ export class GolfRenderer3D {
         if (done) done();
       }
     }
+  }
+
+  shotFeedback(q, event, pos, color, count, speed) {
+    const key = `${event}-${q.index}`;
+    if (q.firedEvents.has(key)) return;
+    q.firedEvents.add(key);
+    this.spawnParticles(pos, color, count, speed);
+    if (q.onEvent) q.onEvent(event);
   }
 }

@@ -10,6 +10,10 @@ export const DIRS = [
 
 export const DIR_OPPOSITE = [2, 3, 0, 1];
 
+// Tile-relative dimensions shared by collision paths and the course geometry.
+export const BALL_RADIUS = 0.2;
+export const HEDGE_HALF_WIDTH = 0.41;
+
 export const TERRAIN = {
   VOID: 'void',
   GRASS: 'grass',
@@ -237,7 +241,7 @@ export function formatCardName(card) {
  *     won: boolean,
  *     hazard: 'water' | 'void' | null,
  *     stuckInSand: boolean,
- *     path: Array<{ type, from, to, fromElev, toElev, dir?, terrain? }>,
+ *     path: Array<{ type, from, to, fromElev, toElev, dir?, impact?, launch?, high?, onIce? }>,
  *     events: string[]
  *   }
  */
@@ -280,22 +284,13 @@ export function simulateShot(level, startPos, card, dirId) {
 
     // Check if landing tile is out of bounds / void / water / wall / too high
     if (dest.terrain === TERRAIN.VOID) {
-      path.push({ type: 'arc', from: { x, y }, to: { x: tx, y: ty }, fromElev: startTile.elev, toElev: 0, dir, high: maxClimb > 1 });
+      path.push({ type: 'arc', from: { x, y }, to: { x: tx, y: ty }, fromElev: startTile.elev, toElev: -1, dir, high: maxClimb > 1 });
       events.push('void');
       return { endPos: { x: startPos.x, y: startPos.y }, won: false, hazard: 'void', stuckInSand: false, path, events };
     }
 
     if (dest.terrain === TERRAIN.WALL || dest.elev > startTile.elev + maxClimb) {
-      // Hits cliff face or tall wall and drops back to start
-      path.push({
-        type: 'bounce_arc',
-        from: { x, y },
-        to: { x: tx, y: ty },
-        fromElev: startTile.elev,
-        toElev: dest.elev,
-        dir,
-      });
-      events.push('wall_bounce');
+      addAerialRebound(path, events, x, y, startTile, tx, ty, dest, dir, maxClimb);
       return { endPos: { x: startPos.x, y: startPos.y }, won: false, hazard: null, stuckInSand: false, path, events };
     }
 
@@ -381,14 +376,19 @@ export function simulateShot(level, startPos, card, dirId) {
   }
 
   // Phase 2: Ground roll & interactive tiles
-  let safety = 0;
+  const visitedRollStates = new Set();
+  let rebounds = 0;
   let portalCooldown = 0;
   let springCooldown = 0;
 
-  while (rollSteps > 0 && safety < 48) {
-    safety++;
+  while (rollSteps > 0) {
     if (portalCooldown > 0) portalCooldown--;
     if (springCooldown > 0) springCooldown--;
+
+    // Boost strips and ramps can feed back into one another without spending a step.
+    const state = `${x},${y},${dir},${rollSteps},${portalCooldown},${springCooldown},${rebounds}`;
+    if (visitedRollStates.has(state)) break;
+    visitedRollStates.add(state);
 
     const cur = getTile(level, x, y);
     const nx = x + DIRS[dir].dx;
@@ -409,31 +409,33 @@ export function simulateShot(level, startPos, card, dirId) {
     const blockedByWall = next.terrain === TERRAIN.WALL;
 
     if (blockedByWall || blockedByCliff) {
-      // Bank shot! Bounce off wall/cliff and reverse direction
+      const trapped = path.at(-1)?.type === 'bounce';
+      const impact = blockedByCliff ? 'cliff' : 'hedge';
       path.push({
         type: 'bounce',
         from: { x, y },
-        to: { x: x + DIRS[dir].dx * 0.42, y: y + DIRS[dir].dy * 0.42 },
+        to: impactPoint(nx, ny, dir, impact),
         fromElev: cur.elev,
         toElev: cur.elev,
         dir,
+        impact,
       });
       events.push('wall_bounce');
+      rebounds++;
+      if (trapped || rebounds === 3) break;
       dir = DIR_OPPOSITE[dir];
-      // Consume 1 step on wall bounce only if we'd otherwise infinite-loop; normally bounce cleanly without losing step unless trapped
-      // To prevent infinite bounce between two walls on ice, consume 1 step if on ice or after 4 bounces
-      if (cur.terrain === TERRAIN.ICE) {
-        rollSteps--;
-      }
+      // Keep the first bank shot on turf, then drain momentum on further impacts.
+      if (cur.terrain === TERRAIN.ICE || rebounds > 1) rollSteps--;
       continue;
     }
 
     // Move onto next tile
+    const onIce = cur.terrain === TERRAIN.ICE || next.terrain === TERRAIN.ICE;
     const stepType =
-      cur.terrain === TERRAIN.ICE || next.terrain === TERRAIN.ICE
-        ? 'slide'
-        : next.elev < cur.elev
-          ? 'drop'
+      next.elev < cur.elev
+        ? 'drop'
+        : onIce
+          ? 'slide'
           : climbingViaRamp || enteringRampUp
             ? 'climb'
             : 'roll';
@@ -445,6 +447,7 @@ export function simulateShot(level, startPos, card, dirId) {
       fromElev: cur.elev,
       toElev: next.elev,
       dir,
+      onIce,
     });
     x = nx;
     y = ny;
@@ -495,7 +498,9 @@ export function simulateShot(level, startPos, card, dirId) {
       if (springRes.terminal) return springRes.result;
       x = springRes.x;
       y = springRes.y;
+      if (springRes.stopped) break;
       rollSteps = Math.max(0, rollSteps - 1);
+      if (getTile(level, x, y).terrain === TERRAIN.MUD) rollSteps = Math.max(0, rollSteps - 1);
       continue;
     }
 
@@ -537,7 +542,6 @@ export function simulateShot(level, startPos, card, dirId) {
     rollSteps--;
   }
 
-  // Final settle check: if resting on a conveyor or ramp at end of roll
   const endTile = getTile(level, x, y);
   if (endTile.terrain === TERRAIN.CUP) {
     events.push('sink');
@@ -545,6 +549,23 @@ export function simulateShot(level, startPos, card, dirId) {
   }
 
   return { endPos: { x, y }, won: false, hazard: null, stuckInSand: false, path, events };
+}
+
+function impactPoint(x, y, dir, impact) {
+  const offset = (impact === 'cliff' ? 0.5 : HEDGE_HALF_WIDTH) + BALL_RADIUS;
+  return { x: x - DIRS[dir].dx * offset, y: y - DIRS[dir].dy * offset };
+}
+
+function addAerialRebound(path, events, x, y, start, tx, ty, dest, dir, maxClimb, launch = 'arc') {
+  const impact = dest.elev > start.elev + maxClimb ? 'cliff' : 'hedge';
+  const contact = impactPoint(tx, ty, dir, impact);
+  const contactElev = impact === 'cliff' ? dest.elev - 0.95 : dest.elev + 0.3;
+  const origin = { x, y };
+  path.push(
+    { type: 'impact', from: origin, to: contact, fromElev: start.elev, toElev: contactElev, dir, impact, launch },
+    { type: 'rebound', from: contact, to: origin, fromElev: contactElev, toElev: start.elev, dir: DIR_OPPOSITE[dir] },
+  );
+  events.push('wall_bounce');
 }
 
 function applySpring(level, x, y, dir, path, events, startPos) {
@@ -555,7 +576,7 @@ function applySpring(level, x, y, dir, path, events, startPos) {
   events.push('spring');
 
   if (dest.terrain === TERRAIN.VOID) {
-    path.push({ type: 'spring', from: { x, y }, to: { x: tx, y: ty }, fromElev: cur.elev, toElev: 0, dir });
+    path.push({ type: 'spring', from: { x, y }, to: { x: tx, y: ty }, fromElev: cur.elev, toElev: -1, dir });
     events.push('void');
     return {
       terminal: true,
@@ -563,9 +584,8 @@ function applySpring(level, x, y, dir, path, events, startPos) {
     };
   }
   if (dest.terrain === TERRAIN.WALL || dest.elev > cur.elev + 1) {
-    path.push({ type: 'bounce_arc', from: { x, y }, to: { x: tx, y: ty }, fromElev: cur.elev, toElev: dest.elev, dir });
-    events.push('wall_bounce');
-    return { terminal: false, x, y };
+    addAerialRebound(path, events, x, y, cur, tx, ty, dest, dir, 1, 'spring');
+    return { terminal: false, stopped: true, x, y };
   }
   path.push({ type: 'spring', from: { x, y }, to: { x: tx, y: ty }, fromElev: cur.elev, toElev: dest.elev, dir });
   if (dest.terrain === TERRAIN.WATER) {
@@ -582,7 +602,9 @@ function applySpring(level, x, y, dir, path, events, startPos) {
       result: { endPos: { x: tx, y: ty }, won: true, hazard: null, stuckInSand: false, path, events },
     };
   }
-  return { terminal: false, x: tx, y: ty };
+  if (dest.terrain === TERRAIN.SAND) events.push('sand_stop');
+  if (dest.terrain === TERRAIN.MUD) events.push('mud_slow');
+  return { terminal: false, stopped: dest.terrain === TERRAIN.SAND, x: tx, y: ty };
 }
 
 /**

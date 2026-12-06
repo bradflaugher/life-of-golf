@@ -5,6 +5,8 @@ import {
   TERRAIN,
   CARD_KINDS,
   DIFFICULTY_PRESETS,
+  BALL_RADIUS,
+  HEDGE_HALF_WIDTH,
   simulateShot,
   solveLevel,
   generateLevel,
@@ -66,6 +68,97 @@ test('wall bounces rolling ball backward (bank shot)', () => {
   assert.ok(res.events.includes('wall_bounce'));
 });
 
+test('a drive off a ledge settles between the cliff and hedge after two impacts', () => {
+  const level = makeFlatLevel(5, 5);
+  level.grid[2][0].elev = 2;
+  level.grid[2][2].terrain = TERRAIN.WALL;
+  for (const terrain of [TERRAIN.GRASS, TERRAIN.ICE, TERRAIN.RAMP_E, TERRAIN.CONV_E]) {
+    level.grid[2][1].terrain = terrain;
+    const shot = simulateShot(level, level.start, { kind: CARD_KINDS.ROLL, roll: 4 }, 1);
+    assert.deepEqual(shot.endPos, { x: 1, y: 2 }, terrain);
+    assert.equal(shot.hazard, null, terrain);
+    assert.deepEqual(shot.path.map((seg) => seg.type), ['drop', 'bounce', 'bounce'], terrain);
+    assert.deepEqual(shot.path.slice(1).map((seg) => seg.impact), ['hedge', 'cliff'], terrain);
+    assert.equal(shot.events.filter((event) => event === 'wall_bounce').length, 2, terrain);
+  }
+});
+
+test('repeated rebounds also lose momentum across a wider ice pocket', () => {
+  const level = makeFlatLevel(6, 5);
+  level.grid[2][0].elev = 2;
+  for (const x of [1, 2, 3]) level.grid[2][x].terrain = TERRAIN.ICE;
+  level.grid[2][4].terrain = TERRAIN.WALL;
+  const shot = simulateShot(level, level.start, { kind: CARD_KINDS.ROLL, roll: 4 }, 1);
+  assert.deepEqual(shot.endPos, { x: 3, y: 2 });
+  assert.equal(shot.events.filter((event) => event === 'wall_bounce').length, 3);
+  assert.equal(shot.path.length, 10);
+});
+
+test('opposing boost strips settle as soon as the rolling state repeats', () => {
+  const level = makeFlatLevel(5, 5);
+  level.grid[2][1].terrain = TERRAIN.CONV_E;
+  level.grid[2][2].terrain = TERRAIN.CONV_W;
+  const shot = simulateShot(level, level.start, { kind: CARD_KINDS.ROLL, roll: 1 }, 1);
+  assert.deepEqual(shot.endPos, { x: 1, y: 2 });
+  assert.equal(shot.path.length, 3);
+});
+
+function assertAerialRebound(shot, origin, targetX, face, baseElev, obstacleElev) {
+  const [approach, rebound] = shot.path.slice(-2);
+  assert.equal(approach.type, 'impact');
+  assert.equal(approach.impact, face);
+  assert.deepEqual(approach.from, origin);
+  assert.equal(approach.fromElev, baseElev);
+  const faceX = targetX - (face === 'cliff' ? 0.5 : HEDGE_HALF_WIDTH);
+  assert.ok(Math.abs(approach.to.x - (faceX - BALL_RADIUS)) < 1e-9);
+  assert.equal(approach.to.y, origin.y);
+  if (face === 'cliff') {
+    assert.ok(approach.toElev > baseElev && approach.toElev < obstacleElev);
+  } else {
+    assert.ok(approach.toElev > obstacleElev);
+  }
+  assert.equal(rebound.type, 'rebound');
+  assert.deepEqual(rebound.from, approach.to);
+  assert.equal(rebound.fromElev, approach.toElev);
+  assert.deepEqual(rebound.to, origin);
+  assert.equal(rebound.toElev, baseElev);
+  assert.deepEqual(shot.endPos, origin);
+  assert.deepEqual(shot.events.filter((event) => event === 'wall_bounce'), ['wall_bounce']);
+}
+
+test('a chip into a two-tier cliff arcs to the face and rebounds to its launch point', () => {
+  const level = makeFlatLevel(5, 5);
+  level.grid[2][1].elev = 2;
+  const shot = simulateShot(level, level.start, { kind: CARD_KINDS.CHIP, air: 1 }, 1);
+  assert.equal(shot.hazard, null);
+  assert.equal(shot.path.length, 2);
+  assertAerialRebound(shot, level.start, 1, 'cliff', 0, 2);
+});
+
+test('all aerial cards rebound from hedges and respect their own climb limit', () => {
+  const cards = [
+    { kind: CARD_KINDS.CHIP, air: 1 },
+    { kind: CARD_KINDS.CHIP_ROLL, air: 2, roll: 1 },
+    { kind: CARD_KINDS.BACKSPIN, air: 2, back: 1 },
+    { kind: CARD_KINDS.SUPER_LOB, air: 2, climb: 2 },
+  ];
+  for (const card of cards) {
+    const level = makeFlatLevel(6, 5);
+    const target = level.grid[2][card.air];
+    target.elev = card.climb ?? 1;
+    const allowed = simulateShot(level, level.start, card, 1);
+    assert.equal(allowed.path[0].type, 'arc', card.kind);
+    assert.ok(allowed.events.includes('chip_land'), card.kind);
+    target.elev++;
+    const cliff = simulateShot(level, level.start, card, 1);
+    assertAerialRebound(cliff, level.start, card.air, 'cliff', 0, target.elev);
+    target.elev = 0;
+    target.terrain = TERRAIN.WALL;
+    const wall = simulateShot(level, level.start, card, 1);
+    assertAerialRebound(wall, level.start, card.air, 'hedge', 0, 0);
+  }
+});
+
 test('water hazard resets ball to pre-shot position', () => {
   const lvl = makeFlatLevel(5, 5);
   lvl.grid[2][2].terrain = TERRAIN.WATER;
@@ -96,6 +189,30 @@ test('spring pad launches ball 2 tiles forward over water', () => {
   const res = simulateShot(lvl, { x: 0, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 1 }, 1);
   assert.ok(res.events.includes('spring'));
   assert.deepEqual(res.endPos, { x: 3, y: 2 });
+});
+
+test('a blocked spring launch rebounds to the pad and spends its remaining momentum', () => {
+  const level = makeFlatLevel(6, 5);
+  level.grid[2][1].terrain = TERRAIN.SPRING;
+  level.grid[2][3].terrain = TERRAIN.WALL;
+  const shot = simulateShot(level, level.start, { kind: CARD_KINDS.ROLL, roll: 4 }, 1);
+  assert.deepEqual(shot.path.map((seg) => seg.type), ['roll', 'impact', 'rebound']);
+  assert.equal(shot.path[1].launch, 'spring');
+  assertAerialRebound(shot, { x: 1, y: 2 }, 3, 'hedge', 0, 0);
+});
+
+test('spring landings stop in sand and drain momentum in mud', () => {
+  const level = makeFlatLevel(7, 5);
+  level.grid[2][1].terrain = TERRAIN.SPRING;
+  for (const [terrain, x, event] of [
+    [TERRAIN.SAND, 3, 'sand_stop'],
+    [TERRAIN.MUD, 4, 'mud_slow'],
+  ]) {
+    level.grid[2][3].terrain = terrain;
+    const shot = simulateShot(level, level.start, { kind: CARD_KINDS.ROLL, roll: 3 }, 1);
+    assert.deepEqual(shot.endPos, { x, y: 2 });
+    assert.ok(shot.events.includes(event));
+  }
 });
 
 test('procedural generator produces BFS-solvable holes for all 4 presets', () => {
