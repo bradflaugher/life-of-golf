@@ -22,6 +22,7 @@ export const BUTTONS = Object.freeze({
 
 export const DEFAULT_CONFIG = Object.freeze({
   deadzone: 0.35,
+  cameraDeadzone: 0.18,
   triggerThreshold: 0.5,
   repeatDelayMs: 360,
   repeatIntervalMs: 140,
@@ -166,6 +167,7 @@ export class GamepadController {
     this.onNav = options.onNav || (() => {});
     this.onAim = options.onAim || (() => {});
     this.onCameraRotate = options.onCameraRotate || (() => {});
+    this.onCameraOrbit = options.onCameraOrbit || (() => {});
     this.onAnyInput = options.onAnyInput || (() => {});
     this.onConnectionChange = options.onConnectionChange || (() => {});
 
@@ -182,6 +184,7 @@ export class GamepadController {
     this._navNextTime = 0;
     this._rightStickDir = 0;
     this._aimActive = false;
+    this._lastPollMs = null;
   }
 
   get connected() {
@@ -194,6 +197,7 @@ export class GamepadController {
     this._navNextTime = 0;
     this._rightStickDir = 0;
     this._aimActive = false;
+    this._lastPollMs = null;
   }
 
   /**
@@ -212,16 +216,20 @@ export class GamepadController {
 
     if (!gp) return null;
 
+    const dt = this._lastPollMs === null ? 1 / 60 : Math.min(0.05, Math.max(0, (nowMs - this._lastPollMs) / 1000));
+    this._lastPollMs = nowMs;
+
     let anyInput = false;
     const events = {
       buttonsDown: [],
       nav: null,
       aim: null,
       cameraRotate: 0,
+      cameraOrbit: null,
       anyInput: false,
     };
 
-    // Edge-detect standard action buttons (A, B, X, Y, LB, RB, LT, RT, BACK, START)
+    // Edge-detect standard action buttons (A, B, X, Y, LB, RB, LT, RT, BACK, START, R3)
     const trackedButtons = [
       BUTTONS.A,
       BUTTONS.B,
@@ -233,6 +241,7 @@ export class GamepadController {
       BUTTONS.RT,
       BUTTONS.BACK,
       BUTTONS.START,
+      BUTTONS.R3,
     ];
     for (const idx of trackedButtons) {
       const pressed = isButtonPressed(gp, idx, this.config.triggerThreshold);
@@ -271,7 +280,17 @@ export class GamepadController {
       this._aimActive = false;
     }
 
-    // Right Stick horizontal flick rotates camera 90 deg
+    // Right Stick continuous analog camera orbit (plus legacy flick event)
+    const camSnapPressed = events.buttonsDown.includes(BUTTONS.R3)
+      || events.buttonsDown.includes(BUTTONS.LB)
+      || events.buttonsDown.includes(BUTTONS.RB);
+    const rAnalog = readStick(gp, 2, 3, this.config.cameraDeadzone);
+    if (!camSnapPressed && rAnalog.active && dt > 0) {
+      const mag = rAnalog.magnitude;
+      const scale = 0.35 + 0.65 * mag;
+      events.cameraOrbit = { x: rAnalog.x * scale, y: rAnalog.y * scale, dt };
+      anyInput = true;
+    }
     const rStick = readStick(gp, 2, 3, Math.max(0.55, this.config.deadzone));
     const rDir = rStick.active && Math.abs(rStick.x) >= Math.abs(rStick.y) ? (rStick.x > 0 ? 1 : -1) : 0;
     if (rDir !== 0 && this._rightStickDir === 0) {
@@ -289,6 +308,9 @@ export class GamepadController {
     }
     if (events.aim) {
       this.onAim(events.aim, gp);
+    }
+    if (events.cameraOrbit) {
+      this.onCameraOrbit(events.cameraOrbit.x, events.cameraOrbit.y, events.cameraOrbit.dt, gp);
     }
     if (events.cameraRotate !== 0) {
       this.onCameraRotate(events.cameraRotate, gp);

@@ -175,6 +175,30 @@ test('GamepadController right-stick flick rotates camera once per flick', () => 
   assert.deepEqual(rots, [1, -1]);
 });
 
+test('GamepadController right-stick analog orbit emits continuous smooth vectors and R3 button events', () => {
+  const orbits = [];
+  const buttons = [];
+  const ctrl = new GamepadController({
+    onCameraOrbit: (x, y, dt) => orbits.push({ x, y, dt }),
+    onButtonDown: (b) => buttons.push(b),
+  });
+
+  // Below camera deadzone: no orbit
+  ctrl.poll([makeGamepad({ axes: [0, 0, 0.1, -0.05] })], 0);
+  assert.equal(orbits.length, 0);
+
+  // Deflected right stick emits smooth orbit vector with dt
+  ctrl.poll([makeGamepad({ axes: [0, 0, 0.85, -0.4] })], 16);
+  ctrl.poll([makeGamepad({ axes: [0, 0, 0.85, -0.4] })], 32);
+  assert.equal(orbits.length, 2);
+  assert.ok(orbits[0].x > 0 && orbits[0].y < 0);
+  assert.ok(orbits[1].dt > 0 && orbits[1].dt <= 0.05);
+
+  // R3 click triggers button down for camera reset
+  ctrl.poll([makeGamepad({ pressed: [BUTTONS.R3] })], 48);
+  assert.deepEqual(buttons, [BUTTONS.R3]);
+});
+
 test('GamepadController start/stop manages requestAnimationFrame loop and picks first connected pad', () => {
   assert.equal(pickPrimaryGamepad([null, makeGamepad({ connected: false }), makeGamepad({ index: 2 })]).index, 2);
 
