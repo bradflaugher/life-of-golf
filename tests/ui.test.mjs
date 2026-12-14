@@ -8,6 +8,7 @@ const read = (rel) => readFileSync(new URL(rel, root), 'utf8');
 
 const html = read('index.html');
 const main = read('src/main.js');
+const renderer = read('src/renderer3d.js');
 const css = read('src/style.css');
 const icons = read('src/icons.js');
 
@@ -44,4 +45,24 @@ test('self-hosted fonts referenced by the stylesheet and preloads are shipped', 
 test('the diagonal pad covers the four isometric directions', () => {
   const vecs = [...html.matchAll(/class="dir-btn" data-sx="(-?1)" data-sy="(-?1)"/g)].map((m) => `${m[1]},${m[2]}`);
   assert.deepEqual(new Set(vecs), new Set(['-1,-1', '1,-1', '-1,1', '1,1']));
+});
+
+test('shot animation advances unconditionally when animQueue is active', () => {
+  assert.match(
+    renderer,
+    /\/\/ Shot animation\s*\n\s*if \(this\.animQueue\) \{\s*\n\s*this\.stepAnimation\(dt\);\s*\n\s*\}/,
+    'stepAnimation(dt) must not be gated on ball scale or segment type'
+  );
+  assert.match(
+    renderer,
+    /\/\/ Trail\s*\n\s*if \(this\.animQueue && this\.animQueue\.segments\[this\.animQueue\.index\]\.type !== 'teleport' && this\.ballGroup\.scale\.x > 0\.5\)/,
+    'trail emission should be skipped during teleport and shrunk hazard frames'
+  );
+});
+
+test('resetHole cancels any active animation rather than blocking on state.animating', () => {
+  const match = main.match(/function resetHole\(\) \{[\s\S]*?\n\}/);
+  assert.ok(match, 'expected resetHole() in src/main.js');
+  assert.doesNotMatch(match[0], /if \(state\.animating/, 'resetHole() must not return early while animating');
+  assert.match(match[0], /cancelAnimation\(\)/, 'resetHole() must cancel any in-flight animation');
 });
