@@ -167,6 +167,17 @@ test('water hazard resets ball to pre-shot position', () => {
   assert.deepEqual(res.endPos, { x: 0, y: 2 });
 });
 
+test('chipping over the edge of the map returns void hazard and resets ball to pre-shot position', () => {
+  const lvl = makeFlatLevel(5, 5);
+  const res = simulateShot(lvl, { x: 0, y: 2 }, { kind: CARD_KINDS.CHIP, air: 2 }, 3);
+  assert.equal(res.hazard, 'void');
+  assert.equal(res.won, false);
+  assert.deepEqual(res.endPos, { x: 0, y: 2 });
+  assert.deepEqual(res.path.map((seg) => seg.type), ['arc']);
+  assert.equal(res.path[0].toElev, -1);
+  assert.ok(res.events.includes('void'));
+});
+
 test('portal teleports ball to linked twin and preserves roll momentum', () => {
   const lvl = makeFlatLevel(6, 5);
   lvl.grid[2][1].terrain = TERRAIN.PORTAL_A;

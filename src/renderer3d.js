@@ -883,6 +883,7 @@ export class GolfRenderer3D {
   }
 
   loadLevel(level, ballPos = level.start, { intro = true } = {}) {
+    this.cancelAnimation();
     this.level = level;
     this.ballPos = { ...ballPos };
     const startTile = level.grid[ballPos.y][ballPos.x];
@@ -1406,11 +1407,22 @@ export class GolfRenderer3D {
     }
   }
 
+  cancelAnimation() {
+    if (!this.animQueue && !this.animResolve) return;
+    const done = this.animResolve;
+    this.animQueue = null;
+    this.animResolve = null;
+    this.trailHistory.length = 0;
+    if (done) done();
+  }
+
   /**
    * Play full multi-segment shot animation and resolve when done.
    */
   animateShot(simResult, onEvent) {
+    this.cancelAnimation();
     this.clearArrows();
+    this.ballPop = 1;
     return new Promise((resolve) => {
       if (!simResult.path || simResult.path.length === 0) {
         resolve();
@@ -1719,7 +1731,7 @@ export class GolfRenderer3D {
     }
 
     // Shot animation
-    if (this.animQueue && this.animQueue.segments[this.animQueue.index].type !== 'teleport' && this.ballGroup.scale.x > 0.5) {
+    if (this.animQueue) {
       this.stepAnimation(dt);
     }
 
@@ -1730,7 +1742,7 @@ export class GolfRenderer3D {
     }
 
     // Trail
-    if (this.animQueue) {
+    if (this.animQueue && this.animQueue.segments[this.animQueue.index].type !== 'teleport' && this.ballGroup.scale.x > 0.5) {
       this.trailHistory.unshift(this.ballGroup.position.clone());
       if (this.trailHistory.length > 22) this.trailHistory.length = 22;
     } else if (this.trailHistory.length > 0) {

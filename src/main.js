@@ -41,6 +41,7 @@ const state = {
   history: [], // { pos, usedMask, cardIndex, dir }
   selectedCard: null,
   animating: false,
+  shotToken: 0,
   won: false,
   streak: 0,
   totalSolved: 0,
@@ -198,6 +199,8 @@ function holeKey(level) {
 
 function startHole(seedOverride = null) {
   disarmSkipHole();
+  state.shotToken += 1;
+  if (renderer) renderer.cancelAnimation();
   state.animating = false;
   state.won = false;
   state.usedMask = 0;
@@ -372,6 +375,7 @@ async function playDirection(dirId) {
     dir: dirId,
   });
 
+  const token = ++state.shotToken;
   state.animating = true;
   state.usedMask |= 1 << ci;
   state.selectedCard = null;
@@ -385,6 +389,7 @@ async function playDirection(dirId) {
   buzz(12);
 
   await renderer.animateShot(sim, (ev) => {
+    if (token !== state.shotToken) return;
     if (ev === 'bounce' || ev === 'water' || ev === 'sink') buzz(ev === 'bounce' ? 18 : [30, 40, 60]);
     if (ev === 'bounce') sound.bounce();
     else if (ev === 'sand') sound.sand();
@@ -394,6 +399,8 @@ async function playDirection(dirId) {
     else if (ev === 'portal') sound.portal();
     else if (ev === 'sink') sound.sink();
   });
+
+  if (token !== state.shotToken) return;
 
   state.ballPos = { ...sim.endPos };
   state.animating = false;
@@ -567,7 +574,10 @@ function undoShot() {
 
 function resetHole() {
   disarmSkipHole();
-  if (state.animating || !state.level) return;
+  if (!state.level) return;
+  state.shotToken += 1;
+  if (renderer) renderer.cancelAnimation();
+  state.animating = false;
   state.won = false;
   $('modal-win').classList.add('hidden');
   state.ballPos = { ...state.level.start };
@@ -582,6 +592,7 @@ function resetHole() {
   evaluateCaddie();
   renderHUD();
   if (state.level.cards.length > 0) selectCard(0, true);
+  else renderHand();
 }
 
 function evaluateCaddie() {
