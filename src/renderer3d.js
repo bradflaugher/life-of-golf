@@ -816,7 +816,7 @@ export class GolfRenderer3D {
 
     this.buildMaterials();
     if (this.level) {
-      this.loadLevel(this.level, this.ballPos, { intro: false });
+      this.loadLevel(this.level, this.ballPos, { intro: false, preserveAnimation: true });
     }
   }
 
@@ -882,8 +882,8 @@ export class GolfRenderer3D {
     return geo;
   }
 
-  loadLevel(level, ballPos = level.start, { intro = true } = {}) {
-    this.cancelAnimation();
+  loadLevel(level, ballPos = level.start, { intro = true, preserveAnimation = false } = {}) {
+    if (!preserveAnimation) this.cancelAnimation();
     this.level = level;
     this.ballPos = { ...ballPos };
     const startTile = level.grid[ballPos.y][ballPos.x];
@@ -1068,7 +1068,9 @@ export class GolfRenderer3D {
     if (this.introT === 0) {
       for (const col of this.columns) col.visible = false;
     }
-    this.placeBallImmediate(ballPos.x, ballPos.y, this.ballElev);
+    if (!preserveAnimation || !this.animQueue) {
+      this.placeBallImmediate(ballPos.x, ballPos.y, this.ballElev);
+    }
     if (this.introT === 0) this.ballPop = -0.45;
     this.fitCamera();
   }
