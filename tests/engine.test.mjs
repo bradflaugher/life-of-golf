@@ -191,6 +191,68 @@ test('backspin card chips forward then rolls 1 tile back', () => {
   const lvl = makeFlatLevel(6, 5);
   const res = simulateShot(lvl, { x: 0, y: 2 }, { kind: CARD_KINDS.BACKSPIN, air: 3, back: 1 }, 1);
   assert.deepEqual(res.endPos, { x: 2, y: 2 });
+  assert.ok(res.events.includes('backspin'));
+});
+
+test('backspin card landing on ice ignores spin and slides forward', () => {
+  const lvl = makeFlatLevel(7, 5);
+  lvl.grid[2][3].terrain = TERRAIN.ICE;
+  const res = simulateShot(lvl, { x: 0, y: 2 }, { kind: CARD_KINDS.BACKSPIN, air: 3, back: 1 }, 1);
+  assert.deepEqual(res.endPos, { x: 4, y: 2 });
+  assert.ok(res.events.includes('ice_slide'));
+  assert.equal(res.events.includes('backspin'), false);
+  assert.deepEqual(res.path.map((seg) => seg.type), ['arc', 'slide']);
+  assert.equal(res.path[1].dir, 1);
+
+  // Consecutive ice tiles keep sliding forward until off ice
+  lvl.grid[2][4].terrain = TERRAIN.ICE;
+  const chain = simulateShot(lvl, { x: 0, y: 2 }, { kind: CARD_KINDS.BACKSPIN, air: 3, back: 1 }, 1);
+  assert.deepEqual(chain.endPos, { x: 5, y: 2 });
+  assert.equal(chain.events.includes('backspin'), false);
+});
+
+test('backspin card landing on ice slides forward into cup and solver finds it', () => {
+  const lvl = makeFlatLevel(6, 5);
+  lvl.grid[2][2].terrain = TERRAIN.ICE;
+  lvl.grid[2][3].terrain = TERRAIN.CUP;
+  lvl.cup = { x: 3, y: 2 };
+  lvl.cards = [{ kind: CARD_KINDS.BACKSPIN, air: 2, back: 1 }];
+
+  const shot = simulateShot(lvl, lvl.start, lvl.cards[0], 1);
+  assert.equal(shot.won, true);
+  assert.deepEqual(shot.endPos, { x: 3, y: 2 });
+  assert.equal(shot.events.includes('backspin'), false);
+
+  const sol = solveLevel(lvl);
+  assert.deepEqual(sol, [{ cardIndex: 0, dir: 1 }]);
+
+  const data = JSON.parse(readFileSync(new URL('../models/caddie_net.json', import.meta.url), 'utf8'));
+  const net = new CaddieNet();
+  net.loadFromJSON(data);
+  const ev = net.evaluateBoard(lvl, lvl.start, 0);
+  assert.equal(ev.best.cardIndex, 0);
+  assert.equal(ev.best.dir, 1);
+  assert.equal(ev.best.won, true);
+});
+
+test('backspin card landing on grass still spins backward onto adjacent ice', () => {
+  const lvl = makeFlatLevel(6, 5);
+  lvl.grid[2][2].terrain = TERRAIN.ICE;
+  lvl.grid[2][1].terrain = TERRAIN.ICE;
+  const res = simulateShot(lvl, { x: 0, y: 2 }, { kind: CARD_KINDS.BACKSPIN, air: 3, back: 1 }, 1);
+  assert.deepEqual(res.endPos, { x: 0, y: 2 });
+  assert.ok(res.events.includes('backspin'));
+  assert.ok(res.events.includes('ice_slide'));
+});
+
+test('backspin card landing on ice before a wall bounces and stops on the ice', () => {
+  const lvl = makeFlatLevel(6, 5);
+  lvl.grid[2][2].terrain = TERRAIN.ICE;
+  lvl.grid[2][3].terrain = TERRAIN.WALL;
+  const res = simulateShot(lvl, { x: 0, y: 2 }, { kind: CARD_KINDS.BACKSPIN, air: 2, back: 1 }, 1);
+  assert.deepEqual(res.endPos, { x: 2, y: 2 });
+  assert.ok(res.events.includes('wall_bounce'));
+  assert.equal(res.events.includes('backspin'), false);
 });
 
 test('spring pad launches ball 2 tiles forward over water', () => {
