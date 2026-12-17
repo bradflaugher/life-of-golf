@@ -321,7 +321,7 @@ export function simulateShot(level, startPos, card, dirId) {
     // Determine post-landing roll
     if (card.kind === CARD_KINDS.CHIP_ROLL) {
       rollSteps = card.roll;
-    } else if (card.kind === CARD_KINDS.BACKSPIN) {
+    } else if (card.kind === CARD_KINDS.BACKSPIN && dest.terrain !== TERRAIN.ICE) {
       dir = DIR_OPPOSITE[dir];
       rollSteps = card.back || 1;
       events.push('backspin');
@@ -360,9 +360,9 @@ export function simulateShot(level, startPos, card, dirId) {
         x = twin.x;
         y = twin.y;
       }
-    } else if (dest.terrain === TERRAIN.ICE && rollSteps === 0) {
-      // Chipping onto ice slides 1 tile in the shot direction
-      rollSteps = 1;
+    } else if (dest.terrain === TERRAIN.ICE) {
+      // Frictionless ice ignores spin and slides at least 1 tile in the shot direction
+      rollSteps = Math.max(rollSteps, 1);
       events.push('ice_slide');
     }
   } else {
