@@ -288,6 +288,126 @@ test('spring landings stop in sand and drain momentum in mud', () => {
   }
 });
 
+test('driving sideways onto a ramp rolls downhill instead of stopping on the slope', () => {
+  const lvl = makeFlatLevel(6, 5);
+  lvl.grid[1][3].elev = 1;
+  lvl.grid[2][3].terrain = TERRAIN.RAMP_N; // uphill N, downhill S toward (3, 3)
+
+  // Drive 3 reaches the ramp sideways on its last step -> slides 1 tile downhill (S)
+  const drive = simulateShot(lvl, { x: 0, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 3 }, 1);
+  assert.deepEqual(drive.endPos, { x: 3, y: 3 });
+  assert.ok(drive.events.includes('ramp_slide'));
+  assert.deepEqual(drive.path.map((seg) => seg.type), ['roll', 'roll', 'roll', 'roll']);
+  assert.equal(drive.path.at(-1).dir, 2);
+
+  // Pitch (chip_roll) rolling sideways onto the ramp on its final step also rolls downhill
+  const pitch = simulateShot(lvl, { x: 0, y: 2 }, { kind: CARD_KINDS.CHIP_ROLL, air: 2, roll: 1 }, 1);
+  assert.deepEqual(pitch.endPos, { x: 3, y: 3 });
+  assert.ok(pitch.events.includes('ramp_slide'));
+
+  // Driving sideways across the ramp with remaining momentum keeps rolling across
+  const cross = simulateShot(lvl, { x: 2, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 2 }, 1);
+  assert.deepEqual(cross.endPos, { x: 4, y: 2 });
+  assert.equal(cross.events.includes('ramp_slide'), false);
+});
+
+test('sideways drive onto a ramp slides downhill into cup and solver and CaddieNet find it', () => {
+  const lvl = makeFlatLevel(6, 5);
+  lvl.grid[1][3].elev = 1;
+  lvl.grid[2][3].terrain = TERRAIN.RAMP_N; // downhill S -> (3, 3)
+  lvl.grid[3][3].terrain = TERRAIN.CUP;
+  lvl.cup = { x: 3, y: 3 };
+  lvl.cards = [{ kind: CARD_KINDS.ROLL, roll: 3 }];
+
+  const shot = simulateShot(lvl, lvl.start, lvl.cards[0], 1);
+  assert.equal(shot.won, true);
+  assert.deepEqual(shot.endPos, { x: 3, y: 3 });
+  assert.ok(shot.events.includes('ramp_slide'));
+
+  const sol = solveLevel(lvl);
+  assert.deepEqual(sol, [{ cardIndex: 0, dir: 1 }]);
+
+  const data = JSON.parse(readFileSync(new URL('../models/caddie_net.json', import.meta.url), 'utf8'));
+  const net = new CaddieNet();
+  net.loadFromJSON(data);
+  const ev = net.evaluateBoard(lvl, lvl.start, 0);
+  assert.equal(ev.best.cardIndex, 0);
+  assert.equal(ev.best.dir, 1);
+  assert.equal(ev.best.won, true);
+});
+
+test('ramps roll back uphill without momentum, climb with momentum, and boost downhill', () => {
+  const lvl = makeFlatLevel(6, 5);
+  lvl.grid[2][2].terrain = TERRAIN.RAMP_E; // climbs E onto (3, 2)
+  lvl.grid[2][3].elev = 1;
+  lvl.grid[2][4].elev = 1;
+
+  // Uphill with roll 1 -> rolls back down to (1, 2)
+  const short = simulateShot(lvl, { x: 1, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 1 }, 1);
+  assert.deepEqual(short.endPos, { x: 1, y: 2 });
+  assert.ok(short.events.includes('ramp_rollback'));
+
+  // Uphill with roll 2 -> crests ramp onto (3, 2)
+  const climb = simulateShot(lvl, { x: 1, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 2 }, 1);
+  assert.deepEqual(climb.endPos, { x: 3, y: 2 });
+
+  // Downhill with roll 1 -> gains bonus step onto (1, 2)
+  const down = simulateShot(lvl, { x: 3, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 1 }, 3);
+  assert.deepEqual(down.endPos, { x: 1, y: 2 });
+  assert.ok(down.events.includes('ramp_boost'));
+});
+
+test('spring pad launching onto a ramp rolls downhill instead of stopping on the slope', () => {
+  const lvl = makeFlatLevel(7, 5);
+  lvl.grid[2][1].terrain = TERRAIN.SPRING;
+  lvl.grid[1][3].elev = 1;
+  lvl.grid[2][3].terrain = TERRAIN.RAMP_N; // downhill S -> (3, 3)
+
+  // Roll 1 onto spring -> lands on rampN -> slides downhill to (3, 3)
+  const fromRoll = simulateShot(lvl, { x: 0, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 1 }, 1);
+  assert.deepEqual(fromRoll.endPos, { x: 3, y: 3 });
+  assert.ok(fromRoll.events.includes('spring'));
+  assert.ok(fromRoll.events.includes('ramp_slide'));
+
+  // Roll 3 onto spring -> lands on rampN with extra roll -> rolls 2 tiles downhill to (3, 4)
+  const fromDrive = simulateShot(lvl, { x: 0, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 3 }, 1);
+  assert.deepEqual(fromDrive.endPos, { x: 3, y: 4 });
+  assert.ok(fromDrive.events.includes('ramp_slide'));
+
+  // Chip onto spring -> lands on rampN -> slides downhill to (3, 3)
+  const fromChip = simulateShot(lvl, { x: 0, y: 2 }, { kind: CARD_KINDS.CHIP, air: 1 }, 1);
+  assert.deepEqual(fromChip.endPos, { x: 3, y: 3 });
+  assert.ok(fromChip.events.includes('spring'));
+  assert.ok(fromChip.events.includes('ramp_slide'));
+});
+
+test('losing remaining momentum on a wall rebound while on a ramp slides downhill when open', () => {
+  const lvl = makeFlatLevel(6, 5);
+  lvl.grid[4][2].terrain = TERRAIN.WALL; // first bounce S from (2, 3)
+  lvl.grid[0][2].terrain = TERRAIN.WALL; // second bounce N from (2, 1)
+  lvl.grid[1][1].elev = 1;
+  lvl.grid[1][2].terrain = TERRAIN.RAMP_W; // uphill W, downhill E -> (3, 1)
+
+  // Start at (2, 3), roll S with 3 -> bounce N off (2, 4) -> (2, 2) -> (2, 1) rampW (1 step left) -> bounce off (2, 0) drains last step -> slides E to (3, 1)
+  const shot = simulateShot(lvl, { x: 2, y: 3 }, { kind: CARD_KINDS.ROLL, roll: 3 }, 2);
+  assert.deepEqual(shot.endPos, { x: 3, y: 1 });
+  assert.equal(shot.events.filter((e) => e === 'wall_bounce').length, 2);
+  assert.ok(shot.events.includes('ramp_slide'));
+});
+
+test('trapped sideways between two hedges on a ramp still slides downhill when open', () => {
+  const lvl = makeFlatLevel(6, 5);
+  lvl.grid[2][0].elev = 2; // drop off ledge onto (1, 2)
+  lvl.grid[2][2].terrain = TERRAIN.WALL;
+  lvl.grid[1][1].elev = 1;
+  lvl.grid[2][1].terrain = TERRAIN.RAMP_N; // uphill N, downhill S -> (1, 3) grass
+
+  const shot = simulateShot(lvl, { x: 0, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 4 }, 1);
+  assert.deepEqual(shot.endPos, { x: 1, y: 3 });
+  assert.equal(shot.events.filter((e) => e === 'wall_bounce').length, 2);
+  assert.ok(shot.events.includes('ramp_slide'));
+});
+
 test('procedural generator produces BFS-solvable holes for all 4 presets', () => {
   for (const presetId of Object.keys(DIFFICULTY_PRESETS)) {
     for (let i = 1; i <= 5; i++) {

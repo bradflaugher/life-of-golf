@@ -352,6 +352,12 @@ export function simulateShot(level, startPos, card, dirId) {
       x = springRes.x;
       y = springRes.y;
       rollSteps = 0;
+      const landed = getTile(level, x, y);
+      if (!springRes.stopped && isRamp(landed.terrain)) {
+        dir = DIR_OPPOSITE[RAMP_DIR[landed.terrain]];
+        rollSteps = 1;
+        events.push('ramp_slide');
+      }
     } else if (dest.terrain === TERRAIN.PORTAL_A || dest.terrain === TERRAIN.PORTAL_B) {
       const twin = findPortalTwin(level, x, y, dest.terrain);
       if (twin) {
@@ -421,11 +427,24 @@ export function simulateShot(level, startPos, card, dirId) {
         impact,
       });
       events.push('wall_bounce');
-      rebounds++;
-      if (trapped || rebounds === 3) break;
+      rebounds = Math.min(3, rebounds + 1);
+      if (trapped || rebounds >= 3) {
+        if (canSlideDownRamp(level, x, y, cur)) {
+          dir = DIR_OPPOSITE[RAMP_DIR[cur.terrain]];
+          rollSteps = 1;
+          events.push('ramp_slide');
+          continue;
+        }
+        break;
+      }
       dir = DIR_OPPOSITE[dir];
       // Keep the first bank shot on turf, then drain momentum on further impacts.
       if (cur.terrain === TERRAIN.ICE || rebounds > 1) rollSteps--;
+      if (rollSteps === 0 && canSlideDownRamp(level, x, y, cur)) {
+        dir = DIR_OPPOSITE[RAMP_DIR[cur.terrain]];
+        rollSteps = 1;
+        events.push('ramp_slide');
+      }
       continue;
     }
 
@@ -500,7 +519,14 @@ export function simulateShot(level, startPos, card, dirId) {
       y = springRes.y;
       if (springRes.stopped) break;
       rollSteps = Math.max(0, rollSteps - 1);
-      if (getTile(level, x, y).terrain === TERRAIN.MUD) rollSteps = Math.max(0, rollSteps - 1);
+      const landed = getTile(level, x, y);
+      if (landed.terrain === TERRAIN.MUD) {
+        rollSteps = Math.max(0, rollSteps - 1);
+      } else if (isRamp(landed.terrain)) {
+        dir = DIR_OPPOSITE[RAMP_DIR[landed.terrain]];
+        rollSteps = Math.max(1, rollSteps);
+        events.push('ramp_slide');
+      }
       continue;
     }
 
@@ -533,7 +559,13 @@ export function simulateShot(level, startPos, card, dirId) {
         events.push('ramp_boost');
         // Effectively free step (doesn't decrement rollSteps, capped)
       } else {
+        // Rolling sideways across a ramp: normal step consumption; if momentum runs out on the slope, roll downhill!
         rollSteps--;
+        if (rollSteps === 0) {
+          dir = DIR_OPPOSITE[rampUp];
+          rollSteps = 1;
+          events.push('ramp_slide');
+        }
       }
       continue;
     }
@@ -549,6 +581,13 @@ export function simulateShot(level, startPos, card, dirId) {
   }
 
   return { endPos: { x, y }, won: false, hazard: null, stuckInSand: false, path, events };
+}
+
+function canSlideDownRamp(level, x, y, tile) {
+  if (!isRamp(tile.terrain)) return false;
+  const downDir = DIR_OPPOSITE[RAMP_DIR[tile.terrain]];
+  const downTile = getTile(level, x + DIRS[downDir].dx, y + DIRS[downDir].dy);
+  return downTile.terrain !== TERRAIN.WALL && downTile.elev <= tile.elev;
 }
 
 function impactPoint(x, y, dir, impact) {
