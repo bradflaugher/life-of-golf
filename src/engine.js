@@ -346,7 +346,7 @@ export function simulateShot(level, startPos, card, dirId) {
       rollSteps = Math.max(rollSteps, 1);
       events.push('conveyor');
     } else if (dest.terrain === TERRAIN.SPRING) {
-      // Spring launches 2 tiles in current dir!
+      // Spring launches 2 tiles in current dir (chaining through consecutive springs)!
       const springRes = applySpring(level, x, y, dir, path, events, startPos);
       if (springRes.terminal) return springRes.result;
       x = springRes.x;
@@ -385,14 +385,12 @@ export function simulateShot(level, startPos, card, dirId) {
   const visitedRollStates = new Set();
   let rebounds = 0;
   let portalCooldown = 0;
-  let springCooldown = 0;
 
   while (rollSteps > 0) {
     if (portalCooldown > 0) portalCooldown--;
-    if (springCooldown > 0) springCooldown--;
 
-    // Boost strips and ramps can feed back into one another without spending a step.
-    const state = `${x},${y},${dir},${rollSteps},${portalCooldown},${springCooldown},${rebounds}`;
+    // Boost strips, ramps, and springs can feed back into one another without spending a step.
+    const state = `${x},${y},${dir},${rollSteps},${portalCooldown},${rebounds}`;
     if (visitedRollStates.has(state)) break;
     visitedRollStates.add(state);
 
@@ -511,8 +509,7 @@ export function simulateShot(level, startPos, card, dirId) {
       continue;
     }
 
-    if (next.terrain === TERRAIN.SPRING && springCooldown === 0) {
-      springCooldown = 2;
+    if (next.terrain === TERRAIN.SPRING) {
       const springRes = applySpring(level, x, y, dir, path, events, startPos);
       if (springRes.terminal) return springRes.result;
       x = springRes.x;
@@ -608,42 +605,49 @@ function addAerialRebound(path, events, x, y, start, tx, ty, dest, dir, maxClimb
 }
 
 function applySpring(level, x, y, dir, path, events, startPos) {
-  const cur = getTile(level, x, y);
-  const tx = x + DIRS[dir].dx * 2;
-  const ty = y + DIRS[dir].dy * 2;
-  const dest = getTile(level, tx, ty);
-  events.push('spring');
+  while (true) {
+    const cur = getTile(level, x, y);
+    const tx = x + DIRS[dir].dx * 2;
+    const ty = y + DIRS[dir].dy * 2;
+    const dest = getTile(level, tx, ty);
+    events.push('spring');
 
-  if (dest.terrain === TERRAIN.VOID) {
-    path.push({ type: 'spring', from: { x, y }, to: { x: tx, y: ty }, fromElev: cur.elev, toElev: -1, dir });
-    events.push('void');
-    return {
-      terminal: true,
-      result: { endPos: { x: startPos.x, y: startPos.y }, won: false, hazard: 'void', stuckInSand: false, path, events },
-    };
+    if (dest.terrain === TERRAIN.VOID) {
+      path.push({ type: 'spring', from: { x, y }, to: { x: tx, y: ty }, fromElev: cur.elev, toElev: -1, dir });
+      events.push('void');
+      return {
+        terminal: true,
+        result: { endPos: { x: startPos.x, y: startPos.y }, won: false, hazard: 'void', stuckInSand: false, path, events },
+      };
+    }
+    if (dest.terrain === TERRAIN.WALL || dest.elev > cur.elev + 1) {
+      addAerialRebound(path, events, x, y, cur, tx, ty, dest, dir, 1, 'spring');
+      return { terminal: false, stopped: true, x, y };
+    }
+    path.push({ type: 'spring', from: { x, y }, to: { x: tx, y: ty }, fromElev: cur.elev, toElev: dest.elev, dir });
+    x = tx;
+    y = ty;
+    if (dest.terrain === TERRAIN.WATER) {
+      events.push('water');
+      return {
+        terminal: true,
+        result: { endPos: { x: startPos.x, y: startPos.y }, won: false, hazard: 'water', stuckInSand: false, path, events },
+      };
+    }
+    if (dest.terrain === TERRAIN.CUP) {
+      events.push('sink');
+      return {
+        terminal: true,
+        result: { endPos: { x, y }, won: true, hazard: null, stuckInSand: false, path, events },
+      };
+    }
+    if (dest.terrain === TERRAIN.SPRING) {
+      continue;
+    }
+    if (dest.terrain === TERRAIN.SAND) events.push('sand_stop');
+    if (dest.terrain === TERRAIN.MUD) events.push('mud_slow');
+    return { terminal: false, stopped: dest.terrain === TERRAIN.SAND, x, y };
   }
-  if (dest.terrain === TERRAIN.WALL || dest.elev > cur.elev + 1) {
-    addAerialRebound(path, events, x, y, cur, tx, ty, dest, dir, 1, 'spring');
-    return { terminal: false, stopped: true, x, y };
-  }
-  path.push({ type: 'spring', from: { x, y }, to: { x: tx, y: ty }, fromElev: cur.elev, toElev: dest.elev, dir });
-  if (dest.terrain === TERRAIN.WATER) {
-    events.push('water');
-    return {
-      terminal: true,
-      result: { endPos: { x: startPos.x, y: startPos.y }, won: false, hazard: 'water', stuckInSand: false, path, events },
-    };
-  }
-  if (dest.terrain === TERRAIN.CUP) {
-    events.push('sink');
-    return {
-      terminal: true,
-      result: { endPos: { x: tx, y: ty }, won: true, hazard: null, stuckInSand: false, path, events },
-    };
-  }
-  if (dest.terrain === TERRAIN.SAND) events.push('sand_stop');
-  if (dest.terrain === TERRAIN.MUD) events.push('mud_slow');
-  return { terminal: false, stopped: dest.terrain === TERRAIN.SAND, x: tx, y: ty };
 }
 
 /**

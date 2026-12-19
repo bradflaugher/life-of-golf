@@ -288,6 +288,156 @@ test('spring landings stop in sand and drain momentum in mud', () => {
   }
 });
 
+test('consecutive springs chain directly from roll and aerial shots and preserve extra roll', () => {
+  const level = makeFlatLevel(8, 5);
+  level.grid[2][1].terrain = TERRAIN.SPRING;
+  level.grid[2][3].terrain = TERRAIN.SPRING;
+  level.grid[2][5].terrain = TERRAIN.SPRING;
+
+  // Roll 1 chains across all 3 mushrooms: (0,2) -> (1,2) -> (3,2) -> (5,2) -> (7,2)
+  const fromRoll = simulateShot(level, { x: 0, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 1 }, 1);
+  assert.deepEqual(fromRoll.endPos, { x: 7, y: 2 });
+  assert.deepEqual(fromRoll.path.map((seg) => seg.type), ['roll', 'spring', 'spring', 'spring']);
+  assert.equal(fromRoll.events.filter((e) => e === 'spring').length, 3);
+
+  // Roll 2 chains across 2 mushrooms then rolls 1 extra tile onto (6, 2)
+  level.grid[2][5].terrain = TERRAIN.GRASS;
+  const withExtraRoll = simulateShot(level, { x: 0, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 2 }, 1);
+  assert.deepEqual(withExtraRoll.endPos, { x: 6, y: 2 });
+  assert.deepEqual(withExtraRoll.path.map((seg) => seg.type), ['roll', 'spring', 'spring', 'roll']);
+  assert.equal(withExtraRoll.events.filter((e) => e === 'spring').length, 2);
+
+  // Chip, Pitch, and Super Lob landing on a mushroom chain directly through the next mushroom
+  for (const card of [
+    { kind: CARD_KINDS.CHIP, air: 1 },
+    { kind: CARD_KINDS.CHIP_ROLL, air: 1, roll: 1 },
+    { kind: CARD_KINDS.SUPER_LOB, air: 1, climb: 2 },
+  ]) {
+    const shot = simulateShot(level, { x: 0, y: 2 }, card, 1);
+    assert.deepEqual(shot.endPos, { x: 5, y: 2 }, card.kind);
+    assert.deepEqual(shot.path.map((seg) => seg.type), ['arc', 'spring', 'spring'], card.kind);
+    assert.equal(shot.events.filter((e) => e === 'spring').length, 2, card.kind);
+  }
+
+  // Backspin landing on a mushroom chains backward through another mushroom
+  const backLevel = makeFlatLevel(8, 5);
+  backLevel.grid[2][5].terrain = TERRAIN.SPRING;
+  backLevel.grid[2][3].terrain = TERRAIN.SPRING;
+  const backShot = simulateShot(backLevel, { x: 2, y: 2 }, { kind: CARD_KINDS.BACKSPIN, air: 3, back: 1 }, 1);
+  assert.deepEqual(backShot.endPos, { x: 1, y: 2 });
+  assert.deepEqual(backShot.path.map((seg) => seg.type), ['arc', 'spring', 'spring']);
+  assert.equal(backShot.path[1].dir, 3);
+  assert.equal(backShot.path[2].dir, 3);
+});
+
+test('chained springs sink into cup, climb elevation tiers, and solver and CaddieNet find the line', () => {
+  const lvl = makeFlatLevel(7, 5);
+  lvl.grid[2][1].terrain = TERRAIN.SPRING;
+  lvl.grid[2][3].terrain = TERRAIN.SPRING;
+  lvl.grid[2][3].elev = 1;
+  lvl.grid[2][5].terrain = TERRAIN.CUP;
+  lvl.grid[2][5].elev = 2;
+  lvl.cup = { x: 5, y: 2 };
+  lvl.cards = [{ kind: CARD_KINDS.ROLL, roll: 1 }];
+
+  const shot = simulateShot(lvl, lvl.start, lvl.cards[0], 1);
+  assert.equal(shot.won, true);
+  assert.deepEqual(shot.endPos, { x: 5, y: 2 });
+  assert.equal(shot.events.filter((e) => e === 'spring').length, 2);
+
+  const sol = solveLevel(lvl);
+  assert.deepEqual(sol, [{ cardIndex: 0, dir: 1 }]);
+
+  const data = JSON.parse(readFileSync(new URL('../models/caddie_net.json', import.meta.url), 'utf8'));
+  const net = new CaddieNet();
+  net.loadFromJSON(data);
+  const ev = net.evaluateBoard(lvl, lvl.start, 0);
+  assert.equal(ev.best.cardIndex, 0);
+  assert.equal(ev.best.dir, 1);
+  assert.equal(ev.best.won, true);
+});
+
+test('chained springs rebound to the blocked pad, reset on water/void, and trigger final tile effects', () => {
+  // Blocked second mushroom rebounds to the second mushroom and stops
+  const blocked = makeFlatLevel(7, 5);
+  blocked.grid[2][1].terrain = TERRAIN.SPRING;
+  blocked.grid[2][3].terrain = TERRAIN.SPRING;
+  blocked.grid[2][5].terrain = TERRAIN.WALL;
+  const hedgeBounce = simulateShot(blocked, { x: 0, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 3 }, 1);
+  assert.deepEqual(hedgeBounce.path.map((seg) => seg.type), ['roll', 'spring', 'impact', 'rebound']);
+  assert.equal(hedgeBounce.path[2].launch, 'spring');
+  assertAerialRebound(hedgeBounce, { x: 3, y: 2 }, 5, 'hedge', 0, 0);
+
+  // Water at end of spring chain resets to pre-shot start
+  const wet = makeFlatLevel(7, 5);
+  wet.grid[2][1].terrain = TERRAIN.SPRING;
+  wet.grid[2][3].terrain = TERRAIN.SPRING;
+  wet.grid[2][5].terrain = TERRAIN.WATER;
+  const splash = simulateShot(wet, { x: 0, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 1 }, 1);
+  assert.equal(splash.hazard, 'water');
+  assert.deepEqual(splash.endPos, { x: 0, y: 2 });
+  assert.equal(splash.events.filter((e) => e === 'spring').length, 2);
+
+  // Void at end of spring chain resets to pre-shot start
+  const edge = makeFlatLevel(5, 5);
+  edge.grid[2][1].terrain = TERRAIN.SPRING;
+  edge.grid[2][3].terrain = TERRAIN.SPRING;
+  const offMap = simulateShot(edge, { x: 0, y: 2 }, { kind: CARD_KINDS.CHIP, air: 1 }, 1);
+  assert.equal(offMap.hazard, 'void');
+  assert.deepEqual(offMap.endPos, { x: 0, y: 2 });
+  assert.equal(offMap.events.filter((e) => e === 'spring').length, 2);
+
+  // Sand stops at end of chain, mud drains extra roll, ramp slides downhill
+  const sandy = makeFlatLevel(8, 5);
+  sandy.grid[2][1].terrain = TERRAIN.SPRING;
+  sandy.grid[2][3].terrain = TERRAIN.SPRING;
+  sandy.grid[2][5].terrain = TERRAIN.SAND;
+  const sandRes = simulateShot(sandy, { x: 0, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 3 }, 1);
+  assert.deepEqual(sandRes.endPos, { x: 5, y: 2 });
+  assert.ok(sandRes.events.includes('sand_stop'));
+
+  sandy.grid[2][5].terrain = TERRAIN.MUD;
+  const mudRes = simulateShot(sandy, { x: 0, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 3 }, 1);
+  assert.deepEqual(mudRes.endPos, { x: 6, y: 2 });
+  assert.ok(mudRes.events.includes('mud_slow'));
+});
+
+test('rolling or sliding off a ramp onto a second spring triggers it immediately without cooldown', () => {
+  // Spring at (1, 2) lands on grass (3, 2), then remaining roll enters spring at (4, 2) -> (6, 2)
+  const rollChain = makeFlatLevel(8, 5);
+  rollChain.grid[2][1].terrain = TERRAIN.SPRING;
+  rollChain.grid[2][4].terrain = TERRAIN.SPRING;
+  const rolled = simulateShot(rollChain, { x: 0, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 2 }, 1);
+  assert.deepEqual(rolled.endPos, { x: 6, y: 2 });
+  assert.deepEqual(rolled.path.map((seg) => seg.type), ['roll', 'spring', 'roll', 'spring']);
+  assert.equal(rolled.events.filter((e) => e === 'spring').length, 2);
+
+  // Spring at (1, 2) lands on rampN (3, 2) -> slides S onto spring (3, 3) -> launches S to (3, 5)
+  const rampChain = makeFlatLevel(6, 7);
+  rampChain.grid[2][1].terrain = TERRAIN.SPRING;
+  rampChain.grid[1][3].elev = 1;
+  rampChain.grid[2][3].terrain = TERRAIN.RAMP_N;
+  rampChain.grid[3][3].terrain = TERRAIN.SPRING;
+  const fromRoll = simulateShot(rampChain, { x: 0, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 1 }, 1);
+  assert.deepEqual(fromRoll.endPos, { x: 3, y: 5 });
+  assert.equal(fromRoll.events.filter((e) => e === 'spring').length, 2);
+  assert.ok(fromRoll.events.includes('ramp_slide'));
+});
+
+test('indirect spring, ramp, and ice cycles terminate cleanly via visitedRollStates', () => {
+  const lvl = makeFlatLevel(5, 5);
+  lvl.grid[2][0].terrain = TERRAIN.RAMP_W; // downhill E
+  lvl.grid[2][1].terrain = TERRAIN.ICE;
+  lvl.grid[2][2].terrain = TERRAIN.SPRING;
+  lvl.grid[2][3].terrain = TERRAIN.ICE;
+  lvl.grid[2][4].terrain = TERRAIN.RAMP_E; // downhill W
+
+  const shot = simulateShot(lvl, { x: 1, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 1 }, 1);
+  assert.equal(shot.hazard, null);
+  assert.deepEqual(shot.endPos, { x: 1, y: 2 });
+  assert.equal(shot.events.filter((e) => e === 'spring').length, 2);
+});
+
 test('driving sideways onto a ramp rolls downhill instead of stopping on the slope', () => {
   const lvl = makeFlatLevel(6, 5);
   lvl.grid[1][3].elev = 1;
