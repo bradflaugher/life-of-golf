@@ -309,6 +309,18 @@ test('driving sideways onto a ramp rolls downhill instead of stopping on the slo
   const cross = simulateShot(lvl, { x: 2, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 2 }, 1);
   assert.deepEqual(cross.endPos, { x: 4, y: 2 });
   assert.equal(cross.events.includes('ramp_slide'), false);
+
+  // When downhill is blocked by a hedge or cliff, a zero-momentum sideways stop must not bounce uphill
+  const blocked = makeFlatLevel(5, 5);
+  blocked.grid[1][2].elev = 1;
+  blocked.grid[1][2].terrain = TERRAIN.CUP;
+  blocked.grid[2][2].terrain = TERRAIN.RAMP_N; // uphill N -> cup, downhill S -> hedge
+  blocked.grid[3][2].terrain = TERRAIN.WALL;
+  const stopped = simulateShot(blocked, { x: 1, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 1 }, 1);
+  assert.equal(stopped.won, false);
+  assert.deepEqual(stopped.endPos, { x: 2, y: 2 });
+  assert.equal(stopped.events.includes('ramp_slide'), false);
+  assert.equal(stopped.events.includes('wall_bounce'), false);
 });
 
 test('sideways drive onto a ramp slides downhill into cup and solver and CaddieNet find it', () => {
@@ -379,6 +391,15 @@ test('spring pad launching onto a ramp rolls downhill instead of stopping on the
   assert.deepEqual(fromChip.endPos, { x: 3, y: 3 });
   assert.ok(fromChip.events.includes('spring'));
   assert.ok(fromChip.events.includes('ramp_slide'));
+
+  // Spring landing on a ramp whose downhill exit is blocked by a hedge must not bounce uphill
+  lvl.grid[3][3].terrain = TERRAIN.WALL;
+  const blockedRoll = simulateShot(lvl, { x: 0, y: 2 }, { kind: CARD_KINDS.ROLL, roll: 1 }, 1);
+  assert.deepEqual(blockedRoll.endPos, { x: 3, y: 2 });
+  assert.equal(blockedRoll.events.includes('ramp_slide'), false);
+  const blockedChip = simulateShot(lvl, { x: 0, y: 2 }, { kind: CARD_KINDS.CHIP, air: 1 }, 1);
+  assert.deepEqual(blockedChip.endPos, { x: 3, y: 2 });
+  assert.equal(blockedChip.events.includes('ramp_slide'), false);
 });
 
 test('losing remaining momentum on a wall rebound while on a ramp slides downhill when open', () => {

@@ -353,7 +353,7 @@ export function simulateShot(level, startPos, card, dirId) {
       y = springRes.y;
       rollSteps = 0;
       const landed = getTile(level, x, y);
-      if (!springRes.stopped && isRamp(landed.terrain)) {
+      if (!springRes.stopped && canSlideDownRamp(level, x, y, landed)) {
         dir = DIR_OPPOSITE[RAMP_DIR[landed.terrain]];
         rollSteps = 1;
         events.push('ramp_slide');
@@ -522,7 +522,7 @@ export function simulateShot(level, startPos, card, dirId) {
       const landed = getTile(level, x, y);
       if (landed.terrain === TERRAIN.MUD) {
         rollSteps = Math.max(0, rollSteps - 1);
-      } else if (isRamp(landed.terrain)) {
+      } else if (canSlideDownRamp(level, x, y, landed)) {
         dir = DIR_OPPOSITE[RAMP_DIR[landed.terrain]];
         rollSteps = Math.max(1, rollSteps);
         events.push('ramp_slide');
@@ -559,9 +559,9 @@ export function simulateShot(level, startPos, card, dirId) {
         events.push('ramp_boost');
         // Effectively free step (doesn't decrement rollSteps, capped)
       } else {
-        // Rolling sideways across a ramp: normal step consumption; if momentum runs out on the slope, roll downhill!
+        // Rolling sideways across a ramp: normal step consumption; if momentum runs out on the slope, roll downhill when open!
         rollSteps--;
-        if (rollSteps === 0) {
+        if (rollSteps === 0 && canSlideDownRamp(level, x, y, next)) {
           dir = DIR_OPPOSITE[rampUp];
           rollSteps = 1;
           events.push('ramp_slide');
