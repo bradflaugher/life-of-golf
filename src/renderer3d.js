@@ -15,6 +15,7 @@ import {
   getTile,
   simulateShot,
 } from './engine.js';
+import { hash2, moundWidth, noise3, rampHeight } from './terrain.js';
 
 const TILE_SIZE = 1.0;
 const ELEV_STEP = 0.42;
@@ -23,6 +24,9 @@ const CAP_H = 0.1;
 const BALL_R = BALL_RADIUS * TILE_SIZE;
 const WATER_DEPTH = 0.12;
 const SAND_DEPTH = 0.04;
+// A hedge stands about one level tall, which is how the rules treat it.
+const HEDGE_H = 0.46;
+const TOPIARY_TOP = 0.64;
 const SPRING_CAP_Y = 0.17;
 const SPRING_CAP_RADIUS = 0.3;
 const CAM_RADIUS = 16;
@@ -63,7 +67,6 @@ const THEMES = {
     turfA: '#6dbb62',
     turfB: '#62b058',
     turfEdge: '#4f9a4b',
-    ramp: '#7cc86e',
     soil: '#cfae88',
     soilDark: '#ad8a66',
     rock: 0x9c8a78,
@@ -100,7 +103,6 @@ const THEMES = {
     turfA: '#69b860',
     turfB: '#5eac56',
     turfEdge: '#4a9548',
-    ramp: '#78c46b',
     soil: '#c9a680',
     soilDark: '#a5825f',
     rock: 0x8e7d6c,
@@ -117,11 +119,6 @@ const THEMES = {
     plankDark: '#946f45',
   },
 };
-
-function hash2(x, y) {
-  const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
-  return s - Math.floor(s);
-}
 
 function makeCanvasTex(size, drawFn, { repeat = false, height = size } = {}) {
   const c = document.createElement('canvas');
@@ -370,9 +367,8 @@ export class GolfRenderer3D {
     this.geo = {
       cap: new THREE.BoxGeometry(s, CAP_H, s),
       overlay: new THREE.PlaneGeometry(s * 0.9, s * 0.9).rotateX(-Math.PI / 2),
-      hedge: new RoundedBoxGeometry(HEDGE_HALF_WIDTH * 2, 0.56, HEDGE_HALF_WIDTH * 2, 4, 0.14),
-      topiary: new THREE.SphereGeometry(0.27, 24, 16),
-      stal: new THREE.ConeGeometry(s * 0.71, 1, 4).rotateY(Math.PI / 4).rotateX(Math.PI).translate(0, -0.5, 0),
+      hedge: new RoundedBoxGeometry(HEDGE_HALF_WIDTH * 2, HEDGE_H, HEDGE_HALF_WIDTH * 2, 4, 0.14),
+      topiary: new THREE.SphereGeometry(0.25, 24, 16),
       stem: new THREE.CylinderGeometry(0.1, 0.13, 0.2, 20).translate(0, 0.1, 0),
       shroom: new THREE.SphereGeometry(SPRING_CAP_RADIUS, 28, 14, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.72, 1),
       spot: new THREE.SphereGeometry(0.05, 12, 8).scale(1, 0.5, 1),
@@ -566,8 +562,9 @@ export class GolfRenderer3D {
         ctx.fillRect(0, 0, s, s);
         bevel(ctx, s, 0.2, 0.12);
       });
-    m.grassA = turf(t.turfA);
-    m.grassB = turf(t.turfB);
+    // Higher ground catches more light, so each level reads apart from the one below.
+    const tier = (hex, elev) => `#${new THREE.Color(hex).lerp(new THREE.Color('#e4ee9a'), elev * 0.17).getHexString()}`;
+    m.turf = [0, 1, 2].map((elev) => [turf(tier(t.turfA, elev)), turf(tier(t.turfB, elev))]);
 
     m.sand = tile((ctx, s) => {
       ctx.fillStyle = t.sand;
@@ -667,36 +664,28 @@ export class GolfRenderer3D {
       depthWrite: false,
     });
 
-    m.ramp = tile((ctx, s) => {
-      ctx.fillStyle = t.ramp;
-      ctx.fillRect(0, 0, s, s);
-      ctx.fillStyle = 'rgba(255,255,255,0.4)';
-      for (const yOff of [30, 64, 98]) {
-        ctx.beginPath();
-        ctx.moveTo(s / 2, yOff - 13);
-        ctx.lineTo(s - 38, yOff + 6);
-        ctx.lineTo(38, yOff + 6);
-        ctx.closePath();
-        ctx.fill();
-      }
-    });
-    m.rampSide = matte({ color: t.soil });
+    // Banks are the same turf as the ground around them, with faint chevrons pointing uphill
+    const bank = (base) =>
+      tile((ctx, s) => {
+        ctx.fillStyle = base;
+        ctx.fillRect(0, 0, s, s);
+        ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+        ctx.lineWidth = 7;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        for (const y of [38, 66, 94]) {
+          ctx.beginPath();
+          ctx.moveTo(s / 2 - 17, y + 7);
+          ctx.lineTo(s / 2, y - 7);
+          ctx.lineTo(s / 2 + 17, y + 7);
+          ctx.stroke();
+        }
+      });
+    m.bank = [0, 1, 2].map((elev) => [bank(tier(t.turfA, elev + 0.5)), bank(tier(t.turfB, elev + 0.5))]);
 
-    // Cliff face: a clean lip of turf over soil that deepens toward the foot. Two world units tall, clamped.
-    m.cliff = matte({
-      map: makeCanvasTex(32, (ctx, w, h) => {
-        const g = ctx.createLinearGradient(0, 0, 0, h);
-        g.addColorStop(0, t.soil);
-        g.addColorStop(1, t.soilDark);
-        ctx.fillStyle = g;
-        ctx.fillRect(0, 0, w, h);
-        ctx.fillStyle = t.turfEdge;
-        ctx.fillRect(0, 0, w, 15);
-        ctx.fillStyle = 'rgba(0,0,0,0.12)';
-        ctx.fillRect(0, 15, w, 3);
-      }, { height: 256 }),
-    });
-    m.cliff.map.wrapS = THREE.RepeatWrapping;
+    // Cliffs: a soft turf lip over facets of earth and rock, coloured per vertex
+    m.soil = matte({ color: t.soilDark });
+    m.cliff = matte({ vertexColors: true, flatShading: true });
     m.rock = matte({ color: t.rock, flatShading: true });
 
     m.hedge = matte({ color: t.hedge, roughness: 1 });
@@ -871,13 +860,6 @@ export class GolfRenderer3D {
   columnGeometry(height, cache) {
     if (cache.has(height)) return cache.get(height);
     const geo = this.track(new THREE.BoxGeometry(TILE_SIZE, height, TILE_SIZE));
-    // Side faces: the cliff texture spans two world units from the top edge down.
-    const uv = geo.attributes.uv;
-    for (const face of [0, 1, 4, 5]) {
-      for (let i = face * 4; i < face * 4 + 4; i++) {
-        uv.setY(i, 1 - ((1 - uv.getY(i)) * height) / 2);
-      }
-    }
     cache.set(height, geo);
     return geo;
   }
@@ -903,7 +885,6 @@ export class GolfRenderer3D {
     const m = this.mats;
     const s = TILE_SIZE;
     const colGeos = new Map();
-    const maxDist = Math.hypot(level.width, level.height) / 2;
     let maxElev = 0;
 
     for (let y = 0; y < level.height; y++) {
@@ -930,26 +911,21 @@ export class GolfRenderer3D {
 
         // Soil column
         const colH = Math.round((capBottom + BASE_THICKNESS) * 1000) / 1000;
-        const column = new THREE.Mesh(this.columnGeometry(colH, colGeos), m.cliff);
+        const column = new THREE.Mesh(this.columnGeometry(colH, colGeos), m.soil);
         column.position.y = capBottom - colH / 2;
         column.receiveShadow = true;
         column.castShadow = true;
         col.add(column);
 
-        // Rock underside: longest under the middle of the island
-        const centre = Math.hypot(x - (level.width - 1) / 2, y - (level.height - 1) / 2);
-        const stal = new THREE.Mesh(this.geo.stal, m.rock);
-        stal.scale.y = 0.3 + (1 - centre / maxDist) * 1.2 + hash2(x * 3.1, y * 1.7) * 0.4;
-        stal.position.y = -BASE_THICKNESS;
-        col.add(stal);
+        col.add(this.createUndersideMesh(x, y));
 
         // Top surface
         if (isRamp) {
-          const wedge = this.createRampMesh(s, ELEV_STEP, RAMP_DIR[cell.terrain]);
-          wedge.position.y = topY;
-          col.add(wedge);
+          const bank = this.createBankMesh(x, y);
+          bank.position.y = topY;
+          col.add(bank);
         } else {
-          let topMat = (x + y) % 2 === 0 ? m.grassA : m.grassB;
+          let topMat = m.turf[Math.min(2, cell.elev)][(x + y) % 2];
           let rimMat = m.rimGrass;
           if (isSand) { topMat = m.sand; rimMat = m.rimSand; }
           else if (cell.terrain === TERRAIN.ICE) { topMat = m.ice; rimMat = m.rimIce; }
@@ -972,18 +948,21 @@ export class GolfRenderer3D {
           }
         }
 
+        const cliff = this.createCliffMesh(x, y);
+        if (cliff) col.add(cliff);
+
         // Turf stays bare: small pale decorations read as shot-preview dots.
 
         // Props
         if (cell.terrain === TERRAIN.WALL) {
           const hedge = new THREE.Mesh(this.geo.hedge, m.hedge);
-          hedge.position.y = pos.y + 0.27;
+          hedge.position.y = pos.y + HEDGE_H / 2 - 0.01;
           hedge.castShadow = true;
           hedge.receiveShadow = true;
           col.add(hedge);
           if (hash2(x * 2.7, y * 4.9) > 0.45) {
             const ball = new THREE.Mesh(this.geo.topiary, m.hedge);
-            ball.position.y = pos.y + 0.7;
+            ball.position.y = pos.y + TOPIARY_TOP - 0.25;
             ball.castShadow = true;
             col.add(ball);
           }
@@ -1075,57 +1054,156 @@ export class GolfRenderer3D {
     this.fitCamera();
   }
 
-  createRampMesh(s, h, dirId) {
-    // Wedge climbing toward +X, then rotated to dirId.
-    const shape = new THREE.Shape();
-    shape.moveTo(-s / 2, 0);
-    shape.lineTo(s / 2, 0);
-    shape.lineTo(s / 2, h);
-    shape.closePath();
-
-    const geo = this.track(new THREE.ExtrudeGeometry(shape, { depth: s, bevelEnabled: false }));
-    geo.translate(0, 0, -s / 2);
-
-    // Paint the sloped face with the ramp texture: re-map UVs for faces whose normal points up.
-    const posAttr = geo.attributes.position;
-    const nrm = geo.attributes.normal;
+  /** A ramp as a grassy bank: a mound that eases out of the turf and rounds over at the ledge. */
+  createBankMesh(x, y) {
+    const cell = this.level.grid[y][x];
+    const n = 20;
+    const geo = this.track(new THREE.PlaneGeometry(TILE_SIZE, TILE_SIZE, n, n).rotateX(-Math.PI / 2));
+    const up = DIRS[RAMP_DIR[cell.terrain]];
+    const right = DIRS[(RAMP_DIR[cell.terrain] + 1) % 4];
+    const pos = geo.attributes.position;
     const uv = geo.attributes.uv;
-    geo.clearGroups();
-    const slope = [];
-    const rest = [];
-    for (let i = 0; i < posAttr.count; i += 3) {
-      const up = nrm.getY(i) > 0.5;
-      (up ? slope : rest).push(i);
-      if (up) {
-        for (let k = i; k < i + 3; k++) {
-          // U across the ramp, V rising toward the high edge so chevrons point uphill.
-          uv.setXY(k, posAttr.getZ(k) / s + 0.5, posAttr.getX(k) / s + 0.5);
-        }
-      }
+    for (let i = 0; i < pos.count; i++) {
+      const dx = pos.getX(i) / TILE_SIZE;
+      const dy = pos.getZ(i) / TILE_SIZE;
+      pos.setY(i, rampHeight(this.level, x, y, dx, dy) * ELEV_STEP + 0.001);
+      // V rises uphill so the chevrons point the way
+      uv.setXY(i, dx * right.dx + dy * right.dy + 0.5, dx * up.dx + dy * up.dy + 0.5);
     }
-    // Regroup triangles: non-indexed geometry, so reorder into two contiguous runs.
-    const order = [...slope, ...rest];
-    const reorder = (attr) => {
-      const src = attr.array.slice();
-      const n = attr.itemSize;
-      order.forEach((from, idx) => {
-        for (let k = 0; k < 3 * n; k++) attr.array[idx * 3 * n + k] = src[from * n + k];
-      });
-      attr.needsUpdate = true;
-    };
-    reorder(posAttr);
-    reorder(nrm);
-    reorder(uv);
-    geo.addGroup(0, slope.length * 3, 0);
-    geo.addGroup(slope.length * 3, rest.length * 3, 1);
-
-    // E=(+X): rotY 0; N=(-Z): +PI/2; S=(+Z): -PI/2; W=(-X): PI
-    geo.rotateY([Math.PI / 2, 0, -Math.PI / 2, Math.PI][dirId]);
-
-    const mesh = new THREE.Mesh(geo, [this.mats.ramp, this.mats.rampSide]);
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, this.mats.bank[Math.min(2, cell.elev)][(x + y) % 2]);
     mesh.receiveShadow = true;
     mesh.castShadow = true;
     return mesh;
+  }
+
+  /**
+   * Dress every exposed side of a tile as a natural cliff: turf folding over the edge, then uneven
+   * earth and rock that spreads a little toward the foot. Null when no side is exposed.
+   */
+  createCliffMesh(x, y) {
+    const { level } = this;
+    const cell = level.grid[y][x];
+    const lower = (tx, ty) => {
+      const t = getTile(level, tx, ty);
+      return t.terrain === TERRAIN.VOID || t.elev < cell.elev;
+    };
+    const theme = THEMES[this.themeName];
+    const lipColor = new THREE.Color({
+      [TERRAIN.SAND]: theme.sandLine,
+      [TERRAIN.ICE]: theme.iceEdge,
+      [TERRAIN.MUD]: theme.mudDark,
+      [TERRAIN.WATER]: theme.waterDeep,
+    }[cell.terrain] ?? (CONV_DIR[cell.terrain] !== undefined ? theme.plankDark : theme.turfEdge));
+    const soil = new THREE.Color(theme.soil);
+    const soilDark = new THREE.Color(theme.soilDark);
+    const rock = new THREE.Color(theme.rock);
+    const sink = cell.terrain === TERRAIN.WATER ? WATER_DEPTH : cell.terrain === TERRAIN.SAND ? SAND_DEPTH : 0;
+    const top = cell.elev * ELEV_STEP - sink;
+    const verts = [];
+    const colors = [];
+    const cols = 8;
+
+    for (const side of DIRS) {
+      if (!lower(x + side.dx, y + side.dy)) continue;
+      const below = getTile(level, x + side.dx, y + side.dy);
+      const bottom = below.terrain === TERRAIN.VOID ? -BASE_THICKNESS : below.elev * ELEV_STEP - WATER_DEPTH - 0.02;
+      // Right-hand direction when facing the cliff from outside
+      const rx = side.dy;
+      const rz = -side.dx;
+      // A bank running up to this face replaces the lip where it meets the ledge.
+      const hasBank = RAMP_DIR[below.terrain] === (side.id + 2) % 4 && below.elev === cell.elev - 1;
+      const bankRight = hasBank ? DIRS[(RAMP_DIR[below.terrain] + 1) % 4] : null;
+
+      const lipRows = 4;
+      const rockRows = Math.max(2, Math.ceil((top - bottom - 0.1) / 0.1));
+      const point = (i, j) => {
+        const u = i / cols - 0.5;
+        // Undisplaced position in tiles; noise samples it, so neighbouring faces meet exactly
+        const wx = x + side.dx * 0.5 + rx * u;
+        const wz = y + side.dy * 0.5 + rz * u;
+        const lipDepth = 0.075 + 0.075 * noise3(wx * 6.5, 3.1, wz * 6.5);
+        let py;
+        let out;
+        const color = new THREE.Color();
+        if (j < lipRows) {
+          const [o, d] = [[0, 0], [0.022, 0.012], [0.036, 0.045], [0.03, lipDepth]][j];
+          py = top - d;
+          out = o * (0.5 + 1.3 * noise3(wx * 3.7, 21.4, wz * 3.7));
+          color.copy(lipColor);
+        } else {
+          const k = (j - lipRows) / rockRows;
+          py = THREE.MathUtils.lerp(top - lipDepth, bottom, k);
+          const rough = noise3(wx * 4.6, py * 7, wz * 4.6);
+          out = 0.004 + (k > 0 ? 0.085 * rough : 0) + 0.02 * k;
+          const strata = noise3(wx * 1.3, py * 11 + 40, wz * 1.3);
+          color.copy(soil).lerp(soilDark, THREE.MathUtils.clamp(k * 0.55 + strata * 0.5, 0, 1));
+          color.lerp(rock, THREE.MathUtils.smoothstep(rough, 0.52, 0.8) * 0.75);
+        }
+        if (hasBank) {
+          const across = (rx * bankRight.dx + rz * bankRight.dy) * u;
+          out *= THREE.MathUtils.clamp((1 - moundWidth(level, x + side.dx, y + side.dy, across)) * 1.6, 0, 1);
+        }
+        let px = side.dx * (0.5 + out) + rx * u;
+        let pz = side.dy * (0.5 + out) + rz * u;
+        // Outside corners swell both ways, so the two faces share one edge
+        if ((i === 0 || i === cols) && lower(x + rx * Math.sign(u), y + rz * Math.sign(u))) {
+          px += rx * Math.sign(u) * out;
+          pz += rz * Math.sign(u) * out;
+        }
+        return { p: [px * TILE_SIZE, py, pz * TILE_SIZE], color };
+      };
+
+      const rows = lipRows + rockRows + 1;
+      const grid = Array.from({ length: rows }, (_, j) => Array.from({ length: cols + 1 }, (_, i) => point(i, j)));
+      for (let j = 0; j < rows - 1; j++) {
+        for (let i = 0; i < cols; i++) {
+          const a = grid[j][i];
+          const b = grid[j][i + 1];
+          const c = grid[j + 1][i];
+          const d = grid[j + 1][i + 1];
+          // Alternate the diagonal so the facets don't line up in rows
+          const tris = (i + j) % 2 ? [c, d, b, c, b, a] : [c, d, a, d, b, a];
+          for (const v of tris) {
+            verts.push(...v.p);
+            colors.push(v.color.r, v.color.g, v.color.b);
+          }
+        }
+      }
+    }
+    if (verts.length === 0) return null;
+
+    const geo = this.track(new THREE.BufferGeometry());
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, this.mats.cliff);
+    mesh.receiveShadow = true;
+    mesh.castShadow = true;
+    return mesh;
+  }
+
+  /** The island's belly: one craggy surface, shallow at the rim and deeper further in, cut per tile. */
+  createUndersideMesh(x, y) {
+    const { level } = this;
+    const n = 5;
+    const geo = new THREE.PlaneGeometry(TILE_SIZE, TILE_SIZE, n, n).rotateX(Math.PI / 2);
+    const pos = geo.attributes.position;
+    const reach = 3;
+    for (let i = 0; i < pos.count; i++) {
+      const wx = x + pos.getX(i) / TILE_SIZE;
+      const wz = y + pos.getZ(i) / TILE_SIZE;
+      let rim = reach;
+      for (let ty = y - reach; ty <= y + reach; ty++) {
+        for (let tx = x - reach; tx <= x + reach; tx++) {
+          if (getTile(level, tx, ty).terrain !== TERRAIN.VOID) continue;
+          rim = Math.min(rim, Math.hypot(Math.max(0, Math.abs(wx - tx) - 0.5), Math.max(0, Math.abs(wz - ty) - 0.5)));
+        }
+      }
+      const crag = noise3(wx * 1.9, 9.3, wz * 1.9) * 0.75 + noise3(wx * 4.3, 2.7, wz * 4.3) * 0.35;
+      pos.setY(i, -BASE_THICKNESS - (1 - Math.exp(-rim * 2.4)) * (0.35 + crag * 1.5));
+    }
+    return new THREE.Mesh(this.track(geo), this.mats.rock);
   }
 
   placeBallImmediate(gx, gy, elev) {
@@ -1151,8 +1229,7 @@ export class GolfRenderer3D {
     if (terrain === TERRAIN.WATER) return base - WATER_DEPTH;
     if (terrain === TERRAIN.SAND) return base - SAND_DEPTH;
     if (RAMP_DIR[terrain] !== undefined) {
-      const up = DIRS[RAMP_DIR[terrain]];
-      return base + ELEV_STEP * THREE.MathUtils.clamp(0.5 + dx * up.dx + dy * up.dy, 0, 1);
+      return base + ELEV_STEP * rampHeight(this.level, gx, gy, dx, dy);
     }
     if (terrain === TERRAIN.SPRING) {
       const radius = Math.hypot(dx, dy) / (SPRING_CAP_RADIUS + BALL_RADIUS);
@@ -1164,7 +1241,7 @@ export class GolfRenderer3D {
       return base + 0.02 + 0.07 * rim;
     }
     if (overflight && terrain === TERRAIN.WALL && Math.max(Math.abs(dx), Math.abs(dy)) <= HEDGE_HALF_WIDTH) {
-      return base + (hash2(gx * 2.7, gy * 4.9) > 0.45 ? 0.97 : 0.55);
+      return base + (hash2(gx * 2.7, gy * 4.9) > 0.45 ? TOPIARY_TOP : HEDGE_H);
     }
     return base;
   }
@@ -1258,7 +1335,7 @@ export class GolfRenderer3D {
   samplePath(sim) {
     const pts = [];
     for (const seg of sim.path) {
-      if (seg.type === 'teleport' || seg.type === 'bump' || seg.type === 'bounce') continue;
+      if (seg.type === 'teleport' || seg.type === 'bump' || seg.type === 'bounce' || seg.type === 'rebound') continue;
       const motion = this.shotMotion(seg);
       const steps = Math.max(2, Math.round(motion.distance * (motion.flight ? 3.2 : 2.5)));
       for (let i = 1; i <= steps; i++) {
@@ -1330,7 +1407,8 @@ export class GolfRenderer3D {
       arrow.userData.dirId = d.id;
       this.arrowGroup.add(arrow);
 
-      if (isIdle) continue;
+      // A shot that stops where it started needs no path, unless it flies into something: show what.
+      if (isIdle && !sim.path.some((seg) => seg.type === 'impact')) continue;
 
       // Dotted flight path
       const pts = this.samplePath(sim);

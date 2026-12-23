@@ -187,6 +187,10 @@ export function isConveyor(terrain) {
   return CONV_DIR[terrain] !== undefined;
 }
 
+export function isPortal(terrain) {
+  return terrain === TERRAIN.PORTAL_A || terrain === TERRAIN.PORTAL_B;
+}
+
 export function findPortalTwin(level, x, y, terrain) {
   const target = terrain === TERRAIN.PORTAL_A ? TERRAIN.PORTAL_B : TERRAIN.PORTAL_A;
   for (let py = 0; py < level.height; py++) {
@@ -234,7 +238,25 @@ export function formatCardName(card) {
 }
 
 /**
+ * How tall a tile stands in the way of a ball flying over it. A hedge is one level tall, and a ramp
+ * counts as the level it stands on.
+ */
+export function obstacleHeight(tile) {
+  return tile.elev + (tile.terrain === TERRAIN.WALL ? 1 : 0);
+}
+
+/** Levels a card can climb through the air: two for a lob, one for everything else. */
+export function cardClimb(card) {
+  return card.kind === CARD_KINDS.SUPER_LOB ? (card.climb || 2) : 1;
+}
+
+/**
  * Simulate one shot deterministically.
+ *
+ * Every flight (chip, pitch, spin, lob or toadstool) obeys one rule: it clears anything up to `climb`
+ * levels above its launch tile, along the whole flight and not only where it lands. Every touchdown
+ * goes through landFromAir(), so a tile acts the same however the ball got into the air.
+ *
  * Returns:
  *   {
  *     endPos: { x, y },
@@ -248,171 +270,201 @@ export function formatCardName(card) {
 export function simulateShot(level, startPos, card, dirId) {
   const path = [];
   const events = [];
-  let x = startPos.x;
-  let y = startPos.y;
-  let dir = dirId;
-  const startTile = getTile(level, x, y);
+  const startTile = getTile(level, startPos.x, startPos.y);
+  const ball = { x: startPos.x, y: startPos.y, dir: dirId, roll: 0 };
 
-  // Rule: Rolling cards cannot escape a sand bunker (must chip/lob!)
-  if (startTile.terrain === TERRAIN.SAND && card.kind === CARD_KINDS.ROLL) {
-    events.push('sand_trap');
-    path.push({
-      type: 'bump',
-      from: { x, y },
-      to: { x: x + DIRS[dir].dx * 0.25, y: y + DIRS[dir].dy * 0.25 },
-      fromElev: startTile.elev,
-      toElev: startTile.elev,
-      dir,
-    });
-    return { endPos: { x, y }, won: false, hazard: null, stuckInSand: true, path, events };
-  }
+  const finish = (outcome) => {
+    const lost = outcome === 'water' || outcome === 'void';
+    return {
+      endPos: lost ? { x: startPos.x, y: startPos.y } : { x: ball.x, y: ball.y },
+      won: outcome === 'sink',
+      hazard: lost ? outcome : null,
+      stuckInSand: outcome === 'sand_trap',
+      path,
+      events,
+    };
+  };
 
-  let rollSteps = 0;
-
-  // Phase 1: Aerial chip/lob (if applicable)
-  if (
-    card.kind === CARD_KINDS.CHIP ||
-    card.kind === CARD_KINDS.CHIP_ROLL ||
-    card.kind === CARD_KINDS.BACKSPIN ||
-    card.kind === CARD_KINDS.SUPER_LOB
-  ) {
-    const airDist = card.air;
-    const maxClimb = card.kind === CARD_KINDS.SUPER_LOB ? (card.climb || 2) : 1;
-    const tx = x + DIRS[dir].dx * airDist;
-    const ty = y + DIRS[dir].dy * airDist;
-    const dest = getTile(level, tx, ty);
-
-    // Check if landing tile is out of bounds / void / water / wall / too high
-    if (dest.terrain === TERRAIN.VOID) {
-      path.push({ type: 'arc', from: { x, y }, to: { x: tx, y: ty }, fromElev: startTile.elev, toElev: -1, dir, high: maxClimb > 1 });
-      events.push('void');
-      return { endPos: { x: startPos.x, y: startPos.y }, won: false, hazard: 'void', stuckInSand: false, path, events };
+  if (card.kind === CARD_KINDS.ROLL) {
+    // Rolling cards cannot escape a sand bunker (must chip/lob!)
+    if (startTile.terrain === TERRAIN.SAND) {
+      events.push('sand_trap');
+      path.push({
+        type: 'bump',
+        from: { x: ball.x, y: ball.y },
+        to: { x: ball.x + DIRS[dirId].dx * 0.25, y: ball.y + DIRS[dirId].dy * 0.25 },
+        fromElev: startTile.elev,
+        toElev: startTile.elev,
+        dir: dirId,
+      });
+      return finish('sand_trap');
     }
-
-    if (dest.terrain === TERRAIN.WALL || dest.elev > startTile.elev + maxClimb) {
-      addAerialRebound(path, events, x, y, startTile, tx, ty, dest, dir, maxClimb);
-      return { endPos: { x: startPos.x, y: startPos.y }, won: false, hazard: null, stuckInSand: false, path, events };
-    }
-
-    // Valid aerial landing
-    path.push({
-      type: 'arc',
-      from: { x, y },
-      to: { x: tx, y: ty },
-      fromElev: startTile.elev,
-      toElev: dest.elev,
-      dir,
-      high: maxClimb > 1,
-    });
-    x = tx;
-    y = ty;
-    events.push('chip_land');
-
-    if (dest.terrain === TERRAIN.WATER) {
-      events.push('water');
-      return { endPos: { x: startPos.x, y: startPos.y }, won: false, hazard: 'water', stuckInSand: false, path, events };
-    }
-
-    if (dest.terrain === TERRAIN.CUP) {
-      events.push('sink');
-      return { endPos: { x, y }, won: true, hazard: null, stuckInSand: false, path, events };
-    }
-
-    // Determine post-landing roll
-    if (card.kind === CARD_KINDS.CHIP_ROLL) {
-      rollSteps = card.roll;
-    } else if (card.kind === CARD_KINDS.BACKSPIN && dest.terrain !== TERRAIN.ICE) {
-      dir = DIR_OPPOSITE[dir];
-      rollSteps = card.back || 1;
-      events.push('backspin');
-    } else {
-      rollSteps = 0;
-    }
-
-    // Special landing effects on chip
-    if (dest.terrain === TERRAIN.SAND) {
-      events.push('sand_stop');
-      rollSteps = 0;
-    } else if (dest.terrain === TERRAIN.MUD) {
+    ball.roll = card.roll;
+    // Starting in mud costs one roll, but a putt always gets out.
+    if (startTile.terrain === TERRAIN.MUD) {
+      ball.roll = Math.max(1, ball.roll - 1);
       events.push('mud_slow');
-      rollSteps = 0;
-    } else if (isRamp(dest.terrain)) {
-      // Landing on a ramp rolls 1 tile downhill!
-      dir = DIR_OPPOSITE[RAMP_DIR[dest.terrain]];
-      rollSteps = Math.max(rollSteps, 1);
-      events.push('ramp_slide');
-    } else if (isConveyor(dest.terrain)) {
-      dir = CONV_DIR[dest.terrain];
-      rollSteps = Math.max(rollSteps, 1);
-      events.push('conveyor');
-    } else if (dest.terrain === TERRAIN.SPRING) {
-      // Spring launches 2 tiles in current dir (chaining through consecutive springs)!
-      const springRes = applySpring(level, x, y, dir, path, events, startPos);
-      if (springRes.terminal) return springRes.result;
-      x = springRes.x;
-      y = springRes.y;
-      rollSteps = 0;
-      const landed = getTile(level, x, y);
-      if (!springRes.stopped && canSlideDownRamp(level, x, y, landed)) {
-        dir = DIR_OPPOSITE[RAMP_DIR[landed.terrain]];
-        rollSteps = 1;
-        events.push('ramp_slide');
-      }
-    } else if (dest.terrain === TERRAIN.PORTAL_A || dest.terrain === TERRAIN.PORTAL_B) {
-      const twin = findPortalTwin(level, x, y, dest.terrain);
-      if (twin) {
-        path.push({ type: 'teleport', from: { x, y }, to: { x: twin.x, y: twin.y }, fromElev: dest.elev, toElev: twin.elev });
-        events.push('portal');
-        x = twin.x;
-        y = twin.y;
-      }
-    } else if (dest.terrain === TERRAIN.ICE) {
-      // Frictionless ice ignores spin and slides at least 1 tile in the shot direction
-      rollSteps = Math.max(rollSteps, 1);
-      events.push('ice_slide');
     }
   } else {
-    // Pure roll card
-    rollSteps = card.roll;
-    // Starting in mud costs 1 momentum (minimum 1 if roll >= 1? No, mud weakens roll by 1, min 1 for 2+, 0 for 1)
-    if (startTile.terrain === TERRAIN.MUD) {
-      rollSteps = Math.max(1, rollSteps - 1);
-      events.push('mud_slow');
+    const flight = fly(level, ball, card.air, cardClimb(card), 'arc', path, events);
+    if (flight) return finish(flight);
+    events.push('chip_land');
+
+    if (card.kind === CARD_KINDS.CHIP_ROLL) {
+      ball.roll = card.roll;
+    } else if (card.kind === CARD_KINDS.BACKSPIN) {
+      const { terrain } = getTile(level, ball.x, ball.y);
+      // Ice gives the spin nothing to bite on; water and the cup end the shot before it matters.
+      if (terrain !== TERRAIN.ICE && terrain !== TERRAIN.WATER && terrain !== TERRAIN.CUP) {
+        ball.dir = DIR_OPPOSITE[ball.dir];
+        // On a toadstool the spin is spent turning the launch around.
+        ball.roll = terrain === TERRAIN.SPRING ? 0 : card.back || 1;
+        events.push('backspin');
+      }
     }
+    const landing = landFromAir(level, ball, path, events);
+    if (landing) return finish(landing);
   }
 
-  // Phase 2: Ground roll & interactive tiles
-  const visitedRollStates = new Set();
+  return finish(rollOut(level, ball, path, events));
+}
+
+/**
+ * Fly `distance` tiles from the ball's tile. Returns null after a clean flight (the ball has moved),
+ * 'void' off the edge, or 'blocked' when something too tall sends the ball back where it started.
+ */
+function fly(level, ball, distance, climb, type, path, events) {
+  const { x, y, dir } = ball;
+  const { dx, dy } = DIRS[dir];
+  const start = getTile(level, x, y);
+  const ceiling = start.elev + climb;
+
+  for (let k = 1; k <= distance; k++) {
+    const tx = x + dx * k;
+    const ty = y + dy * k;
+    const tile = getTile(level, tx, ty);
+    if (tile.terrain === TERRAIN.VOID) continue;
+    // Passing over a hedge is fine if it is low enough, but nothing lands on one.
+    const landsOnHedge = k === distance && tile.terrain === TERRAIN.WALL;
+    if (!landsOnHedge && obstacleHeight(tile) <= ceiling) continue;
+
+    const impact = tile.elev > ceiling ? 'cliff' : 'hedge';
+    const contact = impactPoint(tx, ty, dir, impact);
+    const contactElev = impact === 'cliff' ? ceiling + 0.05 : tile.elev + 0.3;
+    path.push(
+      { type: 'impact', from: { x, y }, to: contact, fromElev: start.elev, toElev: contactElev, dir, impact, launch: type },
+      { type: 'rebound', from: contact, to: { x, y }, fromElev: contactElev, toElev: start.elev, dir: DIR_OPPOSITE[dir] },
+    );
+    events.push('wall_bounce');
+    return 'blocked';
+  }
+
+  const to = { x: x + dx * distance, y: y + dy * distance };
+  const dest = getTile(level, to.x, to.y);
+  const offMap = dest.terrain === TERRAIN.VOID;
+  path.push({ type, from: { x, y }, to, fromElev: start.elev, toElev: offMap ? -1 : dest.elev, dir, high: climb > 1 });
+  if (offMap) {
+    events.push('void');
+    return 'void';
+  }
+  ball.x = to.x;
+  ball.y = to.y;
+  return null;
+}
+
+/**
+ * Apply the tile a ball touches down on, following toadstools until it stays down. `ball.roll` is the
+ * roll it still carries. Returns an outcome that ends the shot, or null when it rolls on from here.
+ */
+function landFromAir(level, ball, path, events) {
+  while (true) {
+    const tile = getTile(level, ball.x, ball.y);
+    const { terrain } = tile;
+
+    if (terrain === TERRAIN.WATER) {
+      events.push('water');
+      return 'water';
+    }
+    if (terrain === TERRAIN.CUP) {
+      events.push('sink');
+      return 'sink';
+    }
+    if (terrain === TERRAIN.SAND) {
+      events.push('sand_stop');
+      return 'rest';
+    }
+    if (terrain === TERRAIN.SPRING) {
+      events.push('spring');
+      const flight = fly(level, ball, 2, 1, 'spring', path, events);
+      if (flight) return flight;
+      continue;
+    }
+    if (terrain === TERRAIN.MUD) {
+      events.push('mud_slow');
+      ball.roll = Math.max(0, ball.roll - 1);
+    } else if (terrain === TERRAIN.ICE) {
+      events.push('ice_slide');
+      ball.roll = Math.max(1, ball.roll);
+    } else if (isConveyor(terrain)) {
+      events.push('conveyor');
+      ball.dir = CONV_DIR[terrain];
+      ball.roll = Math.max(1, ball.roll);
+    } else if (canSlideDownRamp(level, ball.x, ball.y, tile)) {
+      slideDownRamp(ball, tile, events);
+    } else if (isPortal(terrain)) {
+      warp(level, ball, tile, path, events);
+    }
+    return null;
+  }
+}
+
+/** Point the ball downhill with at least one tile of roll. */
+function slideDownRamp(ball, tile, events) {
+  ball.dir = DIR_OPPOSITE[RAMP_DIR[tile.terrain]];
+  ball.roll = Math.max(1, ball.roll);
+  events.push('ramp_slide');
+}
+
+/** Carry the ball to the twin of the stone ring it is on. */
+function warp(level, ball, tile, path, events) {
+  const twin = findPortalTwin(level, ball.x, ball.y, tile.terrain);
+  if (!twin) return;
+  path.push({ type: 'teleport', from: { x: ball.x, y: ball.y }, to: { x: twin.x, y: twin.y }, fromElev: tile.elev, toElev: twin.elev });
+  events.push('portal');
+  ball.x = twin.x;
+  ball.y = twin.y;
+}
+
+/** Roll along the ground until momentum runs out. Returns the outcome of the shot. */
+function rollOut(level, ball, path, events) {
+  const visited = new Set();
   let rebounds = 0;
-  let portalCooldown = 0;
 
-  while (rollSteps > 0) {
-    if (portalCooldown > 0) portalCooldown--;
-
+  while (ball.roll > 0) {
     // Boost strips, ramps, and springs can feed back into one another without spending a step.
-    const state = `${x},${y},${dir},${rollSteps},${portalCooldown},${rebounds}`;
-    if (visitedRollStates.has(state)) break;
-    visitedRollStates.add(state);
+    const state = `${ball.x},${ball.y},${ball.dir},${ball.roll},${rebounds}`;
+    if (visited.has(state)) break;
+    visited.add(state);
 
+    const { x, y, dir } = ball;
     const cur = getTile(level, x, y);
     const nx = x + DIRS[dir].dx;
     const ny = y + DIRS[dir].dy;
     const next = getTile(level, nx, ny);
 
-    // Check void (fell off island)
+    // Fell off the island
     if (next.terrain === TERRAIN.VOID) {
       path.push({ type: 'fall', from: { x, y }, to: { x: nx, y: ny }, fromElev: cur.elev, toElev: -1, dir });
       events.push('void');
-      return { endPos: { x: startPos.x, y: startPos.y }, won: false, hazard: 'void', stuckInSand: false, path, events };
+      return 'void';
     }
 
-    // Check solid wall or upward cliff (unless current tile is a ramp pointing in dir!)
+    // Hedges and upward cliffs block, unless a ramp leads up the cliff
     const climbingViaRamp = isRamp(cur.terrain) && RAMP_DIR[cur.terrain] === dir && next.elev === cur.elev + 1;
     const enteringRampUp = isRamp(next.terrain) && RAMP_DIR[next.terrain] === dir && next.elev === cur.elev;
     const blockedByCliff = next.elev > cur.elev && !climbingViaRamp;
-    const blockedByWall = next.terrain === TERRAIN.WALL;
 
-    if (blockedByWall || blockedByCliff) {
+    if (next.terrain === TERRAIN.WALL || blockedByCliff) {
       const trapped = path.at(-1)?.type === 'bounce';
       const impact = blockedByCliff ? 'cliff' : 'hedge';
       path.push({
@@ -427,38 +479,22 @@ export function simulateShot(level, startPos, card, dirId) {
       events.push('wall_bounce');
       rebounds = Math.min(3, rebounds + 1);
       if (trapped || rebounds >= 3) {
-        if (canSlideDownRamp(level, x, y, cur)) {
-          dir = DIR_OPPOSITE[RAMP_DIR[cur.terrain]];
-          rollSteps = 1;
-          events.push('ramp_slide');
-          continue;
-        }
-        break;
+        if (!canSlideDownRamp(level, x, y, cur)) break;
+        ball.roll = 1;
+        slideDownRamp(ball, cur, events);
+        continue;
       }
-      dir = DIR_OPPOSITE[dir];
+      ball.dir = DIR_OPPOSITE[dir];
       // Keep the first bank shot on turf, then drain momentum on further impacts.
-      if (cur.terrain === TERRAIN.ICE || rebounds > 1) rollSteps--;
-      if (rollSteps === 0 && canSlideDownRamp(level, x, y, cur)) {
-        dir = DIR_OPPOSITE[RAMP_DIR[cur.terrain]];
-        rollSteps = 1;
-        events.push('ramp_slide');
-      }
+      if (cur.terrain === TERRAIN.ICE || rebounds > 1) ball.roll--;
+      if (ball.roll === 0 && canSlideDownRamp(level, x, y, cur)) slideDownRamp(ball, cur, events);
       continue;
     }
 
     // Move onto next tile
     const onIce = cur.terrain === TERRAIN.ICE || next.terrain === TERRAIN.ICE;
-    const stepType =
-      next.elev < cur.elev
-        ? 'drop'
-        : onIce
-          ? 'slide'
-          : climbingViaRamp || enteringRampUp
-            ? 'climb'
-            : 'roll';
-
     path.push({
-      type: stepType,
+      type: next.elev < cur.elev ? 'drop' : onIce ? 'slide' : climbingViaRamp || enteringRampUp ? 'climb' : 'roll',
       from: { x, y },
       to: { x: nx, y: ny },
       fromElev: cur.elev,
@@ -466,118 +502,63 @@ export function simulateShot(level, startPos, card, dirId) {
       dir,
       onIce,
     });
-    x = nx;
-    y = ny;
+    ball.x = nx;
+    ball.y = ny;
 
     // Evaluate tile entered
     if (next.terrain === TERRAIN.WATER) {
       events.push('water');
-      return { endPos: { x: startPos.x, y: startPos.y }, won: false, hazard: 'water', stuckInSand: false, path, events };
+      return 'water';
     }
-
     if (next.terrain === TERRAIN.CUP) {
-      // Sinks if ball reaches cup (rolling into cup sinks cleanly)
       events.push('sink');
-      return { endPos: { x, y }, won: true, hazard: null, stuckInSand: false, path, events };
+      return 'sink';
     }
-
     if (next.terrain === TERRAIN.SAND) {
       events.push('sand_stop');
-      rollSteps = 0;
-      break;
+      return 'rest';
     }
-
-    if (next.terrain === TERRAIN.MUD) {
-      events.push('mud_slow');
-      rollSteps = Math.max(0, rollSteps - 2);
-      continue;
-    }
-
     if (next.terrain === TERRAIN.ICE) {
+      // Frictionless: spends no momentum, and always keeps enough to slide off the tile
       events.push('ice_slide');
-      // On ice, do NOT decrement rollSteps (keeps sliding until off ice or blocked!)
-      // Guarantee at least 1 step so it slides through the ice tile
-      rollSteps = Math.max(1, rollSteps);
       continue;
     }
-
-    if (isConveyor(next.terrain)) {
-      events.push('conveyor');
-      dir = CONV_DIR[next.terrain];
-      // Conveyor pushes 1 tile (doesn't reduce remaining below 1)
-      rollSteps = Math.max(1, rollSteps - 1);
-      continue;
-    }
-
-    if (next.terrain === TERRAIN.SPRING) {
-      const springRes = applySpring(level, x, y, dir, path, events, startPos);
-      if (springRes.terminal) return springRes.result;
-      x = springRes.x;
-      y = springRes.y;
-      if (springRes.stopped) break;
-      rollSteps = Math.max(0, rollSteps - 1);
-      const landed = getTile(level, x, y);
-      if (landed.terrain === TERRAIN.MUD) {
-        rollSteps = Math.max(0, rollSteps - 1);
-      } else if (canSlideDownRamp(level, x, y, landed)) {
-        dir = DIR_OPPOSITE[RAMP_DIR[landed.terrain]];
-        rollSteps = Math.max(1, rollSteps);
-        events.push('ramp_slide');
-      }
-      continue;
-    }
-
-    if ((next.terrain === TERRAIN.PORTAL_A || next.terrain === TERRAIN.PORTAL_B) && portalCooldown === 0) {
-      const twin = findPortalTwin(level, x, y, next.terrain);
-      if (twin) {
-        portalCooldown = 2;
-        path.push({ type: 'teleport', from: { x, y }, to: { x: twin.x, y: twin.y }, fromElev: next.elev, toElev: twin.elev });
-        events.push('portal');
-        x = twin.x;
-        y = twin.y;
-      }
-      rollSteps--;
-      continue;
-    }
-
     if (isRamp(next.terrain)) {
       const rampUp = RAMP_DIR[next.terrain];
-      if (dir === rampUp) {
-        // Rolling uphill: normal step consumption; if this was the last step, roll back down!
-        rollSteps--;
-        if (rollSteps === 0) {
-          // Not enough momentum to crest the ramp — rolls 1 tile back downhill
-          dir = DIR_OPPOSITE[rampUp];
-          rollSteps = 1;
-          events.push('ramp_rollback');
-        }
-      } else if (dir === DIR_OPPOSITE[rampUp]) {
-        // Rolling downhill: gains +1 bonus momentum!
+      if (dir === DIR_OPPOSITE[rampUp]) {
+        // Downhill is a free step
         events.push('ramp_boost');
-        // Effectively free step (doesn't decrement rollSteps, capped)
-      } else {
-        // Rolling sideways across a ramp: normal step consumption; if momentum runs out on the slope, roll downhill when open!
-        rollSteps--;
-        if (rollSteps === 0 && canSlideDownRamp(level, x, y, next)) {
-          dir = DIR_OPPOSITE[rampUp];
-          rollSteps = 1;
-          events.push('ramp_slide');
-        }
+        continue;
+      }
+      ball.roll--;
+      if (ball.roll === 0 && dir === rampUp) {
+        // Not enough momentum to crest the ramp: roll one tile back downhill
+        ball.dir = DIR_OPPOSITE[rampUp];
+        ball.roll = 1;
+        events.push('ramp_rollback');
+      } else if (ball.roll === 0 && canSlideDownRamp(level, nx, ny, next)) {
+        // Ran out of momentum crossing the slope: roll downhill when open
+        slideDownRamp(ball, next, events);
       }
       continue;
     }
 
-    // Normal grass tile
-    rollSteps--;
+    ball.roll--;
+    if (next.terrain === TERRAIN.MUD) {
+      events.push('mud_slow');
+      ball.roll = Math.max(0, ball.roll - 1);
+    } else if (isConveyor(next.terrain)) {
+      events.push('conveyor');
+      ball.dir = CONV_DIR[next.terrain];
+      ball.roll = Math.max(1, ball.roll);
+    } else if (isPortal(next.terrain)) {
+      warp(level, ball, next, path, events);
+    } else if (next.terrain === TERRAIN.SPRING) {
+      const landing = landFromAir(level, ball, path, events);
+      if (landing) return landing;
+    }
   }
-
-  const endTile = getTile(level, x, y);
-  if (endTile.terrain === TERRAIN.CUP) {
-    events.push('sink');
-    return { endPos: { x, y }, won: true, hazard: null, stuckInSand: false, path, events };
-  }
-
-  return { endPos: { x, y }, won: false, hazard: null, stuckInSand: false, path, events };
+  return 'rest';
 }
 
 function canSlideDownRamp(level, x, y, tile) {
@@ -590,64 +571,6 @@ function canSlideDownRamp(level, x, y, tile) {
 function impactPoint(x, y, dir, impact) {
   const offset = (impact === 'cliff' ? 0.5 : HEDGE_HALF_WIDTH) + BALL_RADIUS;
   return { x: x - DIRS[dir].dx * offset, y: y - DIRS[dir].dy * offset };
-}
-
-function addAerialRebound(path, events, x, y, start, tx, ty, dest, dir, maxClimb, launch = 'arc') {
-  const impact = dest.elev > start.elev + maxClimb ? 'cliff' : 'hedge';
-  const contact = impactPoint(tx, ty, dir, impact);
-  const contactElev = impact === 'cliff' ? dest.elev - 0.95 : dest.elev + 0.3;
-  const origin = { x, y };
-  path.push(
-    { type: 'impact', from: origin, to: contact, fromElev: start.elev, toElev: contactElev, dir, impact, launch },
-    { type: 'rebound', from: contact, to: origin, fromElev: contactElev, toElev: start.elev, dir: DIR_OPPOSITE[dir] },
-  );
-  events.push('wall_bounce');
-}
-
-function applySpring(level, x, y, dir, path, events, startPos) {
-  while (true) {
-    const cur = getTile(level, x, y);
-    const tx = x + DIRS[dir].dx * 2;
-    const ty = y + DIRS[dir].dy * 2;
-    const dest = getTile(level, tx, ty);
-    events.push('spring');
-
-    if (dest.terrain === TERRAIN.VOID) {
-      path.push({ type: 'spring', from: { x, y }, to: { x: tx, y: ty }, fromElev: cur.elev, toElev: -1, dir });
-      events.push('void');
-      return {
-        terminal: true,
-        result: { endPos: { x: startPos.x, y: startPos.y }, won: false, hazard: 'void', stuckInSand: false, path, events },
-      };
-    }
-    if (dest.terrain === TERRAIN.WALL || dest.elev > cur.elev + 1) {
-      addAerialRebound(path, events, x, y, cur, tx, ty, dest, dir, 1, 'spring');
-      return { terminal: false, stopped: true, x, y };
-    }
-    path.push({ type: 'spring', from: { x, y }, to: { x: tx, y: ty }, fromElev: cur.elev, toElev: dest.elev, dir });
-    x = tx;
-    y = ty;
-    if (dest.terrain === TERRAIN.WATER) {
-      events.push('water');
-      return {
-        terminal: true,
-        result: { endPos: { x: startPos.x, y: startPos.y }, won: false, hazard: 'water', stuckInSand: false, path, events },
-      };
-    }
-    if (dest.terrain === TERRAIN.CUP) {
-      events.push('sink');
-      return {
-        terminal: true,
-        result: { endPos: { x, y }, won: true, hazard: null, stuckInSand: false, path, events },
-      };
-    }
-    if (dest.terrain === TERRAIN.SPRING) {
-      continue;
-    }
-    if (dest.terrain === TERRAIN.SAND) events.push('sand_stop');
-    if (dest.terrain === TERRAIN.MUD) events.push('mud_slow');
-    return { terminal: false, stopped: dest.terrain === TERRAIN.SAND, x, y };
-  }
 }
 
 /**
@@ -705,12 +628,15 @@ export function generateLevel(seed, configOrPreset = 'classic') {
 
   const baseSeed = hashSeed(`${seed}:${preset.id || 'custom'}:${preset.size}:${preset.maxElev}:${preset.cardCount}`);
 
-  for (let attempt = 0; attempt < 90; attempt++) {
+  let best = null;
+  let bestScore = -1;
+  let found = 0;
+  for (let attempt = 0; attempt < 90 && found < HOLES_TO_COMPARE; attempt++) {
     const rng = createRng(baseSeed + attempt * 7919);
     const candidate = buildCandidateLevel(rng, preset, seed);
     if (!candidate) continue;
 
-    const solution = solveLevel(candidate, 4500);
+    const solution = solveLevel(candidate);
     if (!solution) continue;
 
     const par = solution.length;
@@ -720,7 +646,6 @@ export function generateLevel(seed, configOrPreset = 'classic') {
     if (par < 2) continue;
 
     // Add optional decoy cards (unused in optimal solution) up to cardCount
-    const usedIndices = new Set(solution.map((m) => m.cardIndex));
     const optimalCards = solution.map((m) => candidate.cards[m.cardIndex]);
     const finalCards = [...optimalCards];
 
@@ -736,7 +661,7 @@ export function generateLevel(seed, configOrPreset = 'classic') {
 
     candidate.cards = finalCards;
     // Re-solve with final shuffled hand to get exact indices
-    const finalSol = solveLevel(candidate, 5000);
+    const finalSol = solveLevel(candidate);
     if (!finalSol || finalSol.length < preset.minPar) continue;
 
     candidate.par = finalSol.length;
@@ -744,11 +669,39 @@ export function generateLevel(seed, configOrPreset = 'classic') {
     candidate.seed = String(seed);
     candidate.difficulty = preset.id || 'custom';
     candidate.mechanicsActive = Object.keys(preset.mechanics).filter((k) => preset.mechanics[k]);
-    return candidate;
+    found++;
+    const score = interestOf(candidate);
+    if (score > bestScore) {
+      best = candidate;
+      bestScore = score;
+    }
   }
+  if (best) return best;
 
   // Deterministic fallback level (always solvable, guaranteed never to fail)
   return buildFallbackLevel(seed, preset);
+}
+
+// Of this many solvable holes, the generator keeps the one with the most going on.
+const HOLES_TO_COMPARE = 4;
+
+/** How much of the course the best line uses: distinct terrain effects, tiers visited and kinds of shot. */
+function interestOf(level) {
+  const effects = new Set();
+  const tiers = new Set([getTile(level, level.start.x, level.start.y).elev]);
+  const kinds = new Set();
+  let pos = level.start;
+  for (const move of level.solution) {
+    const card = level.cards[move.cardIndex];
+    const shot = simulateShot(level, pos, card, move.dir);
+    kinds.add(card.kind);
+    for (const event of shot.events) effects.add(event);
+    pos = shot.endPos;
+    tiers.add(getTile(level, pos.x, pos.y).elev);
+  }
+  effects.delete('sink');
+  effects.delete('chip_land');
+  return effects.size + tiers.size + kinds.size;
 }
 
 function pickRandomCard(rng, preset) {
@@ -859,17 +812,20 @@ function buildCandidateLevel(rng, preset, seed) {
 
   const isReserved = (x, y) => (x === start.x && y === start.y) || (x === cup.x && y === cup.y);
 
-  // 4. Place ramps along elevation transitions
+  // 4. Place ramps along elevation transitions, and keep both ends of each one open
+  const rampEnds = new Set();
   if (m.ramps && preset.maxElev >= 2) {
     const rampCandidates = [];
+    const at = (x, y) => (x >= 0 && y >= 0 && x < W && y < H ? grid[y][x] : { terrain: TERRAIN.VOID, elev: 0 });
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
         if (isReserved(x, y) || grid[y][x].terrain !== TERRAIN.GRASS) continue;
         const e = grid[y][x].elev;
         for (const d of DIRS) {
-          const nx = x + d.dx;
-          const ny = y + d.dy;
-          if (nx >= 0 && ny >= 0 && nx < W && ny < H && grid[ny][nx].terrain !== TERRAIN.VOID && grid[ny][nx].elev === e + 1) {
+          // A ramp needs solid ground at both ends: the ledge it climbs to and a level run-up.
+          const top = at(x + d.dx, y + d.dy);
+          const foot = at(x - d.dx, y - d.dy);
+          if (top.terrain !== TERRAIN.VOID && top.elev === e + 1 && foot.terrain !== TERRAIN.VOID && foot.elev === e) {
             rampCandidates.push({ x, y, dir: d.id });
           }
         }
@@ -879,7 +835,11 @@ function buildCandidateLevel(rng, preset, seed) {
     const numRamps = Math.min(rampCandidates.length, 1 + Math.floor(rng() * 2));
     for (let i = 0; i < numRamps; i++) {
       const rc = rampCandidates.splice(Math.floor(rng() * rampCandidates.length), 1)[0];
-      if (rc) grid[rc.y][rc.x].terrain = rampMap[rc.dir];
+      if (!rc || rampEnds.has(`${rc.x},${rc.y}`) || grid[rc.y][rc.x].terrain !== TERRAIN.GRASS) continue;
+      const { dx, dy } = DIRS[rc.dir];
+      if (isRamp(at(rc.x + dx, rc.y + dy).terrain) || isRamp(at(rc.x - dx, rc.y - dy).terrain)) continue;
+      grid[rc.y][rc.x].terrain = rampMap[rc.dir];
+      rampEnds.add(`${rc.x + dx},${rc.y + dy}`).add(`${rc.x - dx},${rc.y - dy}`);
     }
   }
 
@@ -895,7 +855,8 @@ function buildCandidateLevel(rng, preset, seed) {
   };
 
   const placeFeature = (terrain, count) => {
-    const pool = freeTiles();
+    const blocks = terrain === TERRAIN.WATER || terrain === TERRAIN.WALL;
+    const pool = freeTiles().filter((t) => !blocks || !rampEnds.has(`${t.x},${t.y}`));
     for (let i = 0; i < count && pool.length > 0; i++) {
       const idx = Math.floor(rng() * pool.length);
       const t = pool.splice(idx, 1)[0];
@@ -911,8 +872,15 @@ function buildCandidateLevel(rng, preset, seed) {
   if (m.conveyors) {
     const convs = [TERRAIN.CONV_N, TERRAIN.CONV_E, TERRAIN.CONV_S, TERRAIN.CONV_W];
     const count = 1 + Math.floor(rng() * 2);
-    for (let i = 0; i < count; i++) {
-      placeFeature(convs[Math.floor(rng() * 4)], 1);
+    const pool = freeTiles();
+    for (let i = 0; i < count && pool.length > 0; i++) {
+      const t = pool.splice(Math.floor(rng() * pool.length), 1)[0];
+      // A boardwalk leads somewhere: never off the edge, into water, or up against a hedge or cliff.
+      const open = DIRS.filter((d) => {
+        const next = getTile({ width: W, height: H, grid }, t.x + d.dx, t.y + d.dy);
+        return ![TERRAIN.VOID, TERRAIN.WATER, TERRAIN.WALL].includes(next.terrain) && next.elev <= grid[t.y][t.x].elev;
+      });
+      if (open.length) grid[t.y][t.x].terrain = convs[open[Math.floor(rng() * open.length)].id];
     }
   }
   if (m.springs) placeFeature(TERRAIN.SPRING, 1 + Math.floor(rng() * 2));
@@ -986,10 +954,10 @@ function buildFallbackLevel(seed, preset) {
 }
 
 /**
- * Extract 24-element numeric feature vector for on-device CaddieNet edge inference
- * given (level, ballPos, card, dir, simResult).
+ * Extract the 32-element numeric feature vector for on-device CaddieNet edge inference
+ * given (level, ballPos, card, dir, simResult) and the cards still in hand after this shot.
  */
-export function extractMoveFeatures(level, pos, card, dirId, sim) {
+export function extractMoveFeatures(level, pos, card, dirId, sim, cardsLeft = []) {
   const dxCup = (level.cup.x - pos.x) / Math.max(1, level.width);
   const dyCup = (level.cup.y - pos.y) / Math.max(1, level.height);
   const distBefore = (Math.abs(level.cup.x - pos.x) + Math.abs(level.cup.y - pos.y)) / (level.width + level.height);
@@ -1011,6 +979,25 @@ export function extractMoveFeatures(level, pos, card, dirId, sim) {
 
   const sameRowAfter = sim.endPos.y === level.cup.y ? 1 : 0;
   const sameColAfter = sim.endPos.x === level.cup.x ? 1 : 0;
+
+  // One shot of look-ahead: what the rest of the hand can do from where this ball stops.
+  let canSinkNext = sim.won;
+  let nearestNext = distAfter;
+  let linesUpNext = false;
+  const reach = new Set();
+  if (!sim.won) {
+    for (const next of cardsLeft) {
+      for (const d of DIRS) {
+        const res = simulateShot(level, sim.endPos, next, d.id);
+        if (res.won) canSinkNext = true;
+        if (res.hazard || (res.endPos.x === sim.endPos.x && res.endPos.y === sim.endPos.y)) continue;
+        reach.add(res.endPos.y * level.width + res.endPos.x);
+        const dist = (Math.abs(level.cup.x - res.endPos.x) + Math.abs(level.cup.y - res.endPos.y)) / (level.width + level.height);
+        if (dist < nearestNext) nearestNext = dist;
+        if (res.endPos.x === level.cup.x || res.endPos.y === level.cup.y) linesUpNext = true;
+      }
+    }
+  }
 
   return new Float32Array([
     sim.won ? 1 : 0,
@@ -1037,5 +1024,13 @@ export function extractMoveFeatures(level, pos, card, dirId, sim) {
     endTile.terrain === TERRAIN.SAND ? 1 : 0,
     endTile.terrain === TERRAIN.MUD ? 1 : 0,
     sim.events.includes('portal') || sim.events.includes('spring') || sim.events.includes('wall_bounce') ? 1 : 0,
+    canSinkNext ? 1 : 0,
+    nearestNext,
+    linesUpNext ? 1 : 0,
+    Math.min(1, reach.size / 16),
+    cardsLeft.length / 6,
+    cardsLeft.filter((c) => c.kind !== CARD_KINDS.ROLL).length / 6,
+    (cupTile.elev - endTile.elev) / 3,
+    !sim.won && reach.size === 0 ? 1 : 0,
   ]);
 }
