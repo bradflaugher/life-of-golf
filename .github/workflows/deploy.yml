@@ -40,10 +40,11 @@ jobs:
       - name: Stage public files
         run: |
           mkdir -p _site
-          cp index.html favicon.svg favicon.ico favicon-32x32.png apple-touch-icon.png icon-192.png icon-512.png og-image.png site.webmanifest _headers _site/
+          cp index.html 404.html favicon.svg favicon.ico favicon-32x32.png apple-touch-icon.png icon-192.png icon-512.png og-image.png site.webmanifest _headers _site/
           cp -r src models vendor _site/
           python3 scripts/fingerprint_assets.py _site
           test -f _site/index.html
+          test -f _site/404.html
           test -f _site/favicon.ico
           test -f _site/favicon-32x32.png
           test -f _site/apple-touch-icon.png
@@ -51,8 +52,8 @@ jobs:
           test -f _site/icon-512.png
           test -f _site/og-image.png
           test -f _site/_headers
-          test -f _site/models/caddie_net.json
-          test -f _site/vendor/three/three.module.min.js
+          ls _site/assets/app-*/src/main.js _site/assets/app-*/models/caddie_net.json
+          ls _site/assets/vendor-*/vendor/three/three.module.min.js
 
       - name: Publish to Cloudflare Pages
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3

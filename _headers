@@ -13,21 +13,15 @@
   Cross-Origin-Opener-Policy: same-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()
 
-# App code and styles — revalidate via ETag so deploys take effect immediately.
-/src/*.js
-  Cache-Control: public, max-age=0, must-revalidate
-/src/*.css
-  Cache-Control: public, max-age=0, must-revalidate
+# The page is the one thing that names a release, so it is always rechecked.
+/
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
 
-# CaddieNet-v1 edge model weights — revalidate via ETag so updated models take effect cleanly.
-/models/*
-  Cache-Control: public, max-age=3600, must-revalidate
-
-# Self-hosted WOFF2 fonts & vendored Three.js
-/src/fonts/*
-  Cache-Control: public, max-age=2592000, immutable
-/vendor/*
-  Cache-Control: public, max-age=2592000, immutable
+# Everything else ships at a content-hashed path (scripts/fingerprint_assets.py), so it never changes.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
 
 # Static visual assets and install metadata
 /*.svg

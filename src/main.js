@@ -1325,14 +1325,19 @@ async function init() {
   bindUI();
   initGamepad();
 
-  try {
-    await caddie.load('./models/caddie_net.json');
-  } catch (err) {
-    console.warn('CaddieNet failed to load:', err);
-  }
-
   startHole(state.dailyMode ? null : seedParam || null);
   updateInsets();
+
+  // The caddie is a helper: the course must never wait for it.
+  caddie
+    // Relative to this module, so the weights always come from the same release as the code
+    .load(new URL('../models/caddie_net.json', import.meta.url))
+    .then(() => {
+      evaluateCaddie();
+      renderHand();
+    })
+    .catch((err) => console.warn('CaddieNet failed to load:', err));
+
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(updateInsets);
 
   // Lift the title card once the course is on screen.
@@ -1348,6 +1353,7 @@ async function init() {
 
   // Expose debug handle for automated playtesting
   window.__GAME__ = { state, renderer, caddie, gamepad, playDirection, selectCard, undoShot, resetHole, startHole };
+  window.__bootReady?.();
 }
 
 init();
