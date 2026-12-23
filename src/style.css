@@ -846,10 +846,12 @@ button { cursor: pointer; touch-action: manipulation; border: 0; background: non
   .dock-controls .dock-btn { flex: 1 1 0; padding: 0 8px; }
 }
 
-/* Six menu buttons leave no room for the wordmark, so the flag stands in for it */
+/* No room for the wordmark beside six buttons: they become one even row, as wide as the scorecard below */
 @media (max-width: 480px) and (orientation: portrait) {
-  .brand-title { display: none; }
-  .brand-mark { display: inline-flex; font-size: 26px; }
+  .brand { display: none; }
+  .action-cluster { flex: 1; }
+  .action-cluster .icon-btn { flex: 1 1 0; min-width: 0; }
+  .stat-k { letter-spacing: 0.08em; margin-right: -0.08em; }
 }
 
 @media (max-width: 380px) {
