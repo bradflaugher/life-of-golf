@@ -35,6 +35,63 @@
   <link rel="preload" href="./src/fonts/playfair-display-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./src/fonts/eb-garamond-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./src/style.css">
+  <script>
+    // Boot guard. It lives in the page itself, which is never served from cache, so it still runs when a
+    // cached script is stale or broken: refetch everything once and reload, then say what went wrong.
+    (() => {
+      const KEY = 'life-of-golf:boot-retry';
+      let state = 'loading'; // loading, waiting (slow), retrying, failed, ready
+      const store = (fn) => { try { return fn(sessionStorage); } catch { return null; } };
+      const refresh = async () => {
+        const urls = new Set([...document.scripts].map((s) => s.src).filter(Boolean));
+        for (const e of performance.getEntriesByType('resource')) urls.add(e.name);
+        const own = [...urls].filter((u) => u.startsWith(location.origin + '/') && !/\.woff2/.test(u));
+        const patience = new Promise((done) => setTimeout(done, 10000));
+        await Promise.race([Promise.allSettled(own.map((u) => fetch(u, { cache: 'reload' }).then((r) => r.arrayBuffer()))), patience]);
+        location.reload();
+      };
+      const show = (message, detail) => {
+        const box = document.getElementById('boot-error');
+        if (!box) return;
+        document.getElementById('boot-error-text').textContent = message;
+        document.getElementById('boot-error-detail').textContent = detail;
+        const btn = document.getElementById('btn-boot-retry');
+        btn.onclick = () => { btn.disabled = true; refresh(); };
+        box.classList.remove('hidden');
+      };
+      const fail = (detail) => {
+        if (state === 'ready' || state === 'retrying' || state === 'failed') return;
+        const retried = store((s) => s.getItem(KEY));
+        // Reload by itself only if the retry was recorded, so it can never loop.
+        if (!retried && store((s) => { s.setItem(KEY, '1'); return s.getItem(KEY); })) {
+          state = 'retrying';
+          refresh();
+          return;
+        }
+        state = 'failed';
+        show('The course did not load.', detail);
+      };
+      addEventListener('error', (e) => {
+        if (e.target instanceof HTMLScriptElement) {
+          if (e.target.type === 'module') fail('A game file could not be loaded.');
+        } else if (e.message) {
+          fail(e.message);
+        }
+      }, true);
+      addEventListener('unhandledrejection', (e) => fail(String((e.reason && e.reason.message) || e.reason)));
+      const slow = setTimeout(() => {
+        if (state !== 'loading') return;
+        state = 'waiting';
+        show('Still loading. Your connection may be slow.', '');
+      }, 12000);
+      window.__bootReady = () => {
+        state = 'ready';
+        clearTimeout(slow);
+        store((s) => s.removeItem(KEY));
+        document.getElementById('boot-error').classList.add('hidden');
+      };
+    })();
+  </script>
   <script type="importmap">
   {
     "imports": {
@@ -244,11 +301,16 @@
     </div>
 
     <!-- Title card shown while the course builds -->
-    <div id="splash" class="splash" aria-hidden="true">
+    <div id="splash" class="splash">
       <div class="splash-logo">
         <span class="splash-crest" data-laurel="flag"></span>
         <span class="splash-main">Life <i>of</i> Golf</span>
         <span class="splash-sub">An endless round</span>
+      </div>
+      <div id="boot-error" class="boot-error hidden" role="alert">
+        <p id="boot-error-text"></p>
+        <button id="btn-boot-retry" class="dock-btn dock-btn-primary">Try again</button>
+        <small id="boot-error-detail"></small>
       </div>
     </div>
   </div>
