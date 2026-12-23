@@ -152,7 +152,7 @@
             <label class="chip-toggle t-wall"><input type="checkbox" data-mech="walls" checked><i></i>Hedges</label>
             <label class="chip-toggle t-ice"><input type="checkbox" data-mech="ice" checked><i></i>Ice</label>
             <label class="chip-toggle t-mud"><input type="checkbox" data-mech="mud" checked><i></i>Mud</label>
-            <label class="chip-toggle t-ramp"><input type="checkbox" data-mech="ramps" checked><i></i>Ramps</label>
+            <label class="chip-toggle t-ramp"><input type="checkbox" data-mech="ramps" checked><i></i>Banks</label>
             <label class="chip-toggle t-boost"><input type="checkbox" data-mech="conveyors"><i></i>Boost</label>
             <label class="chip-toggle t-spring"><input type="checkbox" data-mech="springs"><i></i>Springs</label>
             <label class="chip-toggle t-portal"><input type="checkbox" data-mech="portals"><i></i>Portals</label>
@@ -165,15 +165,25 @@
         </div>
 
         <div class="legend-section">
+          <h3>Shot Guide</h3>
+          <ul class="legend-list legend-shots">
+            <li><span><strong>Chip, Pitch and Spin</strong> clear one level above the ball for the whole flight, not just the landing.</span></li>
+            <li><span><strong>Lob</strong> clears two.</span></li>
+            <li><span><strong>Hedges</strong> count as one level tall. You can fly over one, but never land on it.</span></li>
+            <li><span><strong>Pitch</strong> rolls on after it lands, and <strong>Spin</strong> rolls back.</span></li>
+          </ul>
+        </div>
+
+        <div class="legend-section">
           <h3>Terrain Guide</h3>
           <ul class="legend-list">
             <li class="t-sand"><i></i><span><strong>Sand</strong> stops a rolling ball. Only a Chip or Lob gets out.</span></li>
             <li class="t-ice"><i></i><span><strong>Ice</strong> is frictionless: the ball slides forward (even with backspin) until something stops it.</span></li>
-            <li class="t-mud"><i></i><span><strong>Mud</strong> is sticky rough that drains extra roll.</span></li>
-            <li class="t-ramp"><i></i><span><strong>Ramps</strong> climb one tier uphill, add roll downhill, and roll a stopping ball back down.</span></li>
-            <li class="t-wall"><i></i><span><strong>Hedges</strong> bounce a rolling ball back. Bank shots welcome.</span></li>
-            <li class="t-boost"><i></i><span><strong>Boardwalks</strong> carry the ball one tile along the chevrons.</span></li>
-            <li class="t-spring"><i></i><span><strong>Toadstools</strong> spring the ball two tiles over anything and chain into other toadstools.</span></li>
+            <li class="t-mud"><i></i><span><strong>Mud</strong> is sticky rough that costs one extra tile of roll.</span></li>
+            <li class="t-ramp"><i></i><span><strong>Grassy banks</strong> climb one tier uphill, add roll downhill, and roll a stopping ball back down.</span></li>
+            <li class="t-wall"><i></i><span><strong>Hedges</strong> bounce the ball back. Bank shots welcome.</span></li>
+            <li class="t-boost"><i></i><span><strong>Boardwalks</strong> carry the ball at least one tile along the chevrons.</span></li>
+            <li class="t-spring"><i></i><span><strong>Toadstools</strong> spring the ball two tiles, clearing one level like a chip. The ball then does whatever its landing tile says, even another toadstool.</span></li>
             <li class="t-portal"><i></i><span><strong>Stone rings</strong> carry the ball to their twin and keep its momentum.</span></li>
           </ul>
         </div>
@@ -188,7 +198,7 @@
         <button class="close-btn" data-close="drawer-caddie" aria-label="Close"><span data-icon="close"></span></button>
       </div>
       <div class="drawer-body">
-        <p class="ai-subtitle" id="caddie-meta">Loading 3,746-param MLP (25 KB) locally in your browser…</p>
+        <p class="ai-subtitle" id="caddie-meta">Loading a 4,258-param MLP (27 KB) locally in your browser…</p>
 
         <div class="ai-stats-row">
           <div class="ai-stat">

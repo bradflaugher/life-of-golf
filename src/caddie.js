@@ -1,5 +1,5 @@
-// On-Device Edge Neural Network Runtime (CaddieNet-v1)
-// Runs real Float32Array MLP forward passes 100% locally in the browser (<0.5 ms).
+// On-Device Edge Neural Network Runtime (CaddieNet-v2)
+// Runs real Float32Array MLP forward passes 100% locally in the browser (about a millisecond per board).
 
 import {
   DIRS,
@@ -19,7 +19,7 @@ export class CaddieNet {
     this.b2 = null;
     this.W3 = null;
     this.b3 = null;
-    this.dims = [24, 64, 32, 2];
+    this.dims = [32, 64, 32, 2];
   }
 
   async load(url = './models/caddie_net.json') {
@@ -91,9 +91,10 @@ export class CaddieNet {
     for (let ci = 0; ci < level.cards.length; ci++) {
       if (usedMask & (1 << ci)) continue;
       const card = level.cards[ci];
+      const cardsLeft = level.cards.filter((_, i) => i !== ci && !(usedMask & (1 << i)));
       for (let d = 0; d < 4; d++) {
         const sim = simulateShot(level, ballPos, card, d);
-        const feat = extractMoveFeatures(level, ballPos, card, d, sim);
+        const feat = extractMoveFeatures(level, ballPos, card, d, sim, cardsLeft);
         const out = this.forward(feat);
         candidates.push({
           cardIndex: ci,

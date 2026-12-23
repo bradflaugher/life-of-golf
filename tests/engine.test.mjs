@@ -7,10 +7,16 @@ import {
   DIFFICULTY_PRESETS,
   BALL_RADIUS,
   HEDGE_HALF_WIDTH,
+  DIRS,
+  RAMP_DIR,
+  cardClimb,
+  getTile,
+  obstacleHeight,
   simulateShot,
   solveLevel,
   generateLevel,
 } from '../src/engine.js';
+import { rampHeight } from '../src/terrain.js';
 import { CaddieNet } from '../src/caddie.js';
 
 function makeFlatLevel(w, h, overrides = {}) {
@@ -314,8 +320,10 @@ test('consecutive springs chain directly from roll and aerial shots and preserve
     { kind: CARD_KINDS.SUPER_LOB, air: 1, climb: 2 },
   ]) {
     const shot = simulateShot(level, { x: 0, y: 2 }, card, 1);
-    assert.deepEqual(shot.endPos, { x: 5, y: 2 }, card.kind);
-    assert.deepEqual(shot.path.map((seg) => seg.type), ['arc', 'spring', 'spring'], card.kind);
+    // A pitch still has its roll to play once the toadstools are done with it
+    const roll = card.roll ? ['roll'] : [];
+    assert.deepEqual(shot.endPos, { x: 5 + roll.length, y: 2 }, card.kind);
+    assert.deepEqual(shot.path.map((seg) => seg.type), ['arc', 'spring', 'spring', ...roll], card.kind);
     assert.equal(shot.events.filter((e) => e === 'spring').length, 2, card.kind);
   }
 
@@ -598,7 +606,7 @@ test('procedural generator produces BFS-solvable holes for all 4 presets', () =>
   }
 });
 
-test('CaddieNet-v1 loads weights and produces valid softmax distribution', () => {
+test('CaddieNet loads weights and produces valid softmax distribution', () => {
   const data = JSON.parse(readFileSync(new URL('../models/caddie_net.json', import.meta.url), 'utf8'));
   const net = new CaddieNet();
   net.loadFromJSON(data);
@@ -608,4 +616,169 @@ test('CaddieNet-v1 loads weights and produces valid softmax distribution', () =>
   const sumProb = ev.ranked.reduce((a, b) => a + b.prob, 0);
   assert.ok(Math.abs(sumProb - 1.0) < 1e-4, `Softmax probs must sum to 1, got ${sumProb}`);
   assert.equal(ev.best.activations.length, 32);
+});
+
+const AERIAL = [
+  { kind: CARD_KINDS.CHIP, air: 2 },
+  { kind: CARD_KINDS.CHIP, air: 3 },
+  { kind: CARD_KINDS.CHIP_ROLL, air: 2, roll: 1 },
+  { kind: CARD_KINDS.BACKSPIN, air: 3, back: 1 },
+  { kind: CARD_KINDS.SUPER_LOB, air: 2, climb: 2 },
+];
+
+test('the climb limit applies to the whole flight, not just the landing', () => {
+  for (const card of AERIAL) {
+    const climb = cardClimb(card);
+    for (let mid = 1; mid < card.air; mid++) {
+      // A peak within reach can be flown over, landing one level up on the far side...
+      const level = makeFlatLevel(7, 5);
+      level.grid[2][card.air].elev = 1;
+      level.grid[2][mid].elev = climb;
+      assert.equal(simulateShot(level, level.start, card, 1).path[0].type, 'arc', `${card.kind} ${card.air}`);
+      // ...but one level more turns the ball back at the peak, however low the landing is.
+      level.grid[2][mid].elev = climb + 1;
+      assertAerialRebound(simulateShot(level, level.start, card, 1), level.start, mid, 'cliff', 0, climb + 1);
+    }
+  }
+});
+
+test('hedges stand one level tall under a flight', () => {
+  const level = makeFlatLevel(6, 5);
+  level.grid[2][1].terrain = TERRAIN.WALL;
+  const [chip] = AERIAL;
+  const lob = AERIAL.at(-1);
+  assert.deepEqual(simulateShot(level, level.start, chip, 1).endPos, { x: 2, y: 2 });
+  level.grid[2][1].elev = 1;
+  assertAerialRebound(simulateShot(level, level.start, chip, 1), level.start, 1, 'hedge', 0, 1);
+  assert.deepEqual(simulateShot(level, level.start, lob, 1).endPos, { x: 2, y: 2 });
+  // From higher ground the same hedge is no obstacle
+  level.grid[2][0].elev = 1;
+  assert.deepEqual(simulateShot(level, level.start, chip, 1).endPos, { x: 2, y: 2 });
+});
+
+test('toadstools obey the same height rule in mid-flight', () => {
+  const level = makeFlatLevel(6, 5);
+  level.grid[2][1].terrain = TERRAIN.SPRING;
+  level.grid[2][2].elev = 1;
+  const roll = { kind: CARD_KINDS.ROLL, roll: 1 };
+  assert.deepEqual(simulateShot(level, level.start, roll, 1).endPos, { x: 3, y: 2 });
+  level.grid[2][2].elev = 2;
+  assertAerialRebound(simulateShot(level, level.start, roll, 1), { x: 1, y: 2 }, 2, 'cliff', 0, 2);
+});
+
+test('a toadstool landing triggers ice, boost strips and stone rings, from a roll or a chip', () => {
+  const cases = [
+    [TERRAIN.ICE, 'ice_slide', { x: 4, y: 2 }],
+    [TERRAIN.CONV_N, 'conveyor', { x: 3, y: 1 }],
+    [TERRAIN.PORTAL_A, 'portal', { x: 5, y: 4 }],
+  ];
+  for (const [terrain, event, endPos] of cases) {
+    const level = makeFlatLevel(7, 5);
+    level.grid[2][1].terrain = TERRAIN.SPRING;
+    level.grid[2][3].terrain = terrain;
+    level.grid[4][5].terrain = TERRAIN.PORTAL_B;
+    for (const card of [{ kind: CARD_KINDS.ROLL, roll: 1 }, { kind: CARD_KINDS.CHIP, air: 1 }]) {
+      const shot = simulateShot(level, level.start, card, 1);
+      assert.ok(shot.events.includes(event), `${card.kind} ${terrain}`);
+      assert.deepEqual(shot.endPos, endPos, `${card.kind} ${terrain}`);
+    }
+  }
+});
+
+test('a chip onto a ramp with its foot blocked rests there instead of bouncing uphill', () => {
+  const level = makeFlatLevel(6, 5);
+  level.grid[2][2].terrain = TERRAIN.RAMP_N;
+  level.grid[1][2].elev = 1;
+  level.grid[3][2].terrain = TERRAIN.WALL;
+  const shot = simulateShot(level, level.start, { kind: CARD_KINDS.CHIP, air: 2 }, 1);
+  assert.deepEqual(shot.endPos, { x: 2, y: 2 });
+  assert.deepEqual(shot.path.map((seg) => seg.type), ['arc']);
+});
+
+test('mud costs a pitch one roll, the same as any other landing', () => {
+  const level = makeFlatLevel(6, 5);
+  level.grid[2][1].terrain = TERRAIN.MUD;
+  assert.deepEqual(simulateShot(level, level.start, { kind: CARD_KINDS.CHIP_ROLL, air: 1, roll: 1 }, 1).endPos, { x: 1, y: 2 });
+  assert.deepEqual(simulateShot(level, level.start, { kind: CARD_KINDS.CHIP_ROLL, air: 1, roll: 2 }, 1).endPos, { x: 2, y: 2 });
+});
+
+test('on generated holes no flight passes over a peak, no shot rests mid-effect, and ramps are open', () => {
+  const cards = [...AERIAL, { kind: CARD_KINDS.ROLL, roll: 1 }, { kind: CARD_KINDS.ROLL, roll: 4 }];
+  for (const presetId of ['classic', 'tour', 'championship']) {
+    for (let i = 0; i < 25; i++) {
+      const level = generateLevel(`sweep-${i}`, presetId);
+      for (let y = 0; y < level.height; y++) {
+        for (let x = 0; x < level.width; x++) {
+          const tile = level.grid[y][x];
+          if ([TERRAIN.VOID, TERRAIN.WALL, TERRAIN.WATER].includes(tile.terrain)) continue;
+          if (RAMP_DIR[tile.terrain] !== undefined) {
+            const up = DIRS[RAMP_DIR[tile.terrain]];
+            const top = getTile(level, x + up.dx, y + up.dy);
+            const foot = getTile(level, x - up.dx, y - up.dy);
+            assert.equal(top.elev, tile.elev + 1);
+            assert.equal(foot.elev, tile.elev);
+            for (const end of [top, foot]) assert.ok(![TERRAIN.VOID, TERRAIN.WALL, TERRAIN.WATER].includes(end.terrain));
+          }
+          for (const card of cards) {
+            for (const d of DIRS) {
+              const shot = simulateShot(level, { x, y }, card, d.id);
+              for (const seg of shot.path) {
+                if (seg.type !== 'arc' && seg.type !== 'spring') continue;
+                const climb = seg.type === 'arc' ? cardClimb(card) : 1;
+                const steps = Math.abs(seg.to.x - seg.from.x) + Math.abs(seg.to.y - seg.from.y);
+                for (let k = 1; k < steps; k++) {
+                  const over = getTile(level, seg.from.x + DIRS[seg.dir].dx * k, seg.from.y + DIRS[seg.dir].dy * k);
+                  assert.ok(over.terrain === TERRAIN.VOID || obstacleHeight(over) <= seg.fromElev + climb);
+                }
+              }
+              // A ball never comes to rest on a toadstool it was not bounced back to
+              const rest = getTile(level, shot.endPos.x, shot.endPos.y);
+              if (rest.terrain === TERRAIN.SPRING && !shot.hazard && tile.terrain !== TERRAIN.SPRING) {
+                assert.equal(shot.path.at(-1).type, 'rebound');
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
+test('ramp mounds meet the turf at the foot and sides, crest at the ledge, and join up', () => {
+  const level = makeFlatLevel(6, 5);
+  level.grid[2][2].terrain = TERRAIN.RAMP_N;
+  level.grid[1][2].elev = 1;
+  const at = (dx, dy) => rampHeight(level, 2, 2, dx, dy);
+  assert.equal(at(0, 0.5), 0);
+  assert.equal(at(0, -0.5), 1);
+  assert.ok(Math.abs(at(0, 0) - 0.5) < 1e-9);
+  for (const dy of [-0.5, 0, 0.5]) {
+    assert.ok(Math.abs(at(-0.5, dy)) < 1e-9 && Math.abs(at(0.5, dy)) < 1e-9, 'open sides slope down to the turf');
+  }
+  // Side by side, two ramps make one wide bank
+  level.grid[2][3].terrain = TERRAIN.RAMP_N;
+  level.grid[1][3].elev = 1;
+  assert.equal(at(0.5, -0.5), 1);
+  assert.equal(rampHeight(level, 3, 2, -0.5, 0), at(0.5, 0));
+});
+
+test('CaddieNet top pick finishes most Classic holes it was not trained on', () => {
+  const net = new CaddieNet();
+  net.loadFromJSON(JSON.parse(readFileSync(new URL('../models/caddie_net.json', import.meta.url), 'utf8')));
+  let sunk = 0;
+  for (let i = 0; i < 60; i++) {
+    const level = generateLevel(`heldout-${i}`, 'classic');
+    let pos = level.start;
+    let used = 0;
+    for (let n = 0; n < level.cards.length; n++) {
+      const { best } = net.evaluateBoard(level, pos, used);
+      if (best.won) {
+        sunk++;
+        break;
+      }
+      pos = simulateShot(level, pos, best.card, best.dir).endPos;
+      used |= 1 << best.cardIndex;
+    }
+  }
+  assert.ok(sunk >= 48, `expected at least 48 of 60, got ${sunk}`);
 });

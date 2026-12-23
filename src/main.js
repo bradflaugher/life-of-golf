@@ -6,6 +6,7 @@ import {
   DIRS,
   generateLevel,
   hashSeed,
+  cardClimb,
   simulateShot,
   solveLevel,
   formatCardLabel,
@@ -409,6 +410,18 @@ async function playDirection(dirId) {
     showToast('In the water · ball returned', 2400, 'warn');
   } else if (sim.hazard === 'void') {
     showToast('Off the edge · ball returned', 2400, 'warn');
+  } else {
+    // Say why a flight was turned back, so the height rule explains itself.
+    const hit = sim.path.find((seg) => seg.type === 'impact');
+    if (hit) {
+      const reach = hit.launch === 'arc' ? cardClimb(card) : 1;
+      const what = hit.launch === 'arc' ? `a ${formatCardName(card).toLowerCase()}` : 'a toadstool';
+      showToast(
+        hit.impact === 'cliff' ? `Too tall · ${what} clears ${reach === 1 ? 'one level' : 'two levels'}` : 'Into the hedge · ball bounced back',
+        2600,
+        'warn'
+      );
+    }
   }
 
   if (sim.won) {
@@ -446,7 +459,7 @@ function remainingSolution() {
     }
   });
   if (cards.length === 0) return null;
-  const sol = solveLevel({ ...state.level, start: { ...state.ballPos }, cards }, 3500);
+  const sol = solveLevel({ ...state.level, start: { ...state.ballPos }, cards });
   return sol && sol.length > 0 ? sol.map((m) => ({ cardIndex: origIdx[m.cardIndex], dir: m.dir })) : null;
 }
 
@@ -613,9 +626,9 @@ function evaluateCaddie() {
     start: { ...state.ballPos },
     cards: state.level.cards.filter((_, i) => !(state.usedMask & (1 << i))),
   };
-  const bfsSol = solveLevel(subLevel, 2500);
+  const bfsSol = solveLevel(subLevel);
 
-  $('caddie-meta').textContent = `${caddie.meta.name} · ${caddie.meta.parameters.toLocaleString()} params · 24→64→32→2 MLP running 100% locally in your browser (zero server calls).`;
+  $('caddie-meta').textContent = `${caddie.meta.name} · ${caddie.meta.parameters.toLocaleString()} params · ${caddie.dims.join('→')} MLP running 100% locally in your browser (zero server calls).`;
   $('caddie-val').textContent = `${res.predictedStrokesLeft.toFixed(1)}`;
   $('caddie-ms').textContent = `${res.elapsedMs.toFixed(2)} ms`;
   $('caddie-bfs').textContent = bfsSol ? `${bfsSol.length} moves` : 'Reset';
