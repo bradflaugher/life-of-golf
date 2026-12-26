@@ -301,6 +301,7 @@ button { cursor: pointer; touch-action: manipulation; border: 0; background: non
 
 .fab, .dir-btn { width: 46px; min-width: 46px; height: 46px; padding: 0; }
 .fab { position: absolute; left: max(16px, env(safe-area-inset-left)); bottom: 12px; }
+.fab .ico { width: 26px; height: 26px; }
 
 /* Diagonal pad: 2×2, each button fires along one isometric axis */
 .mobile-dir-pad {
