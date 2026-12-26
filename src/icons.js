@@ -5,7 +5,7 @@ const PATHS = {
   daily: '<rect x="3.5" y="5" width="17" height="15.5" rx="1.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/><path d="M8 14h3v3H8z" fill="currentColor"/>',
   course: '<path d="M2.5 20L9 7.5l3.6 6.2 2.4-3.7L21.5 20z"/><path d="M7.2 11l1.8 1.6 1.8-1.4"/>',
   caddie: '<rect x="7" y="7" width="10" height="10" rx="1.5"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><path d="M10 3.5V7M14 3.5V7M10 17v3.5M14 17v3.5M3.5 10H7M3.5 14H7M17 10h3.5M17 14h3.5"/>',
-  rotate: '<path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20.5 3.5v5h-5"/>',
+  rotate: '<rect x="4.5" y="3" width="10" height="8" rx="1.8" fill="currentColor"/><path d="M17.3 7l3-2.2v4.4z" fill="currentColor"/><path d="M3.3 13.3C2.4 14 2 14.7 2 15.4c0 2.3 4 4 9.5 4h3.3M12 16.4l3 3-3 3M20.7 13.3c.9.7 1.3 1.4 1.3 2.1 0 1.1-.8 2.1-2.3 2.8"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3L7 7M17 17l1.7 1.7M18.7 5.3L17 7M7 17l-1.7 1.7"/>',
   moon: '<path d="M20 14.2A8.2 8.2 0 0 1 9.8 4 8.2 8.2 0 1 0 20 14.2z"/>',
   sound: '<path d="M4 9.5v5h3.5L12.5 19V5L7.5 9.5z"/><path d="M16 9a4.5 4.5 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/>',
