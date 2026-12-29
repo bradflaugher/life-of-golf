@@ -117,7 +117,7 @@
         <nav class="action-cluster" aria-label="Game menu">
           <button id="btn-daily" class="icon-btn" title="Daily Course" aria-label="Daily course"><span data-icon="daily"></span><span class="btn-lbl">Daily</span></button>
           <button id="btn-difficulty" class="icon-btn" title="Course &amp; Difficulty" aria-label="Course and difficulty"><span data-icon="course"></span><span class="btn-lbl">Course</span></button>
-          <button id="btn-caddie" class="icon-btn icon-btn-ai" title="CaddieNet Edge AI (H)" aria-label="AI caddie"><span data-icon="caddie"></span><span class="btn-lbl">Caddie</span></button>
+          <button id="btn-caddie" class="icon-btn icon-btn-ai" title="Caddie &amp; hints (H)" aria-label="Caddie and hints"><span data-icon="caddie"></span><span class="btn-lbl">Caddie</span></button>
           <button id="btn-theme" class="icon-btn" title="Switch between Ivory and Evergreen" aria-label="Switch theme"></button>
           <button id="btn-mute" class="icon-btn" title="Toggle Sound (M)" aria-label="Toggle sound"></button>
           <button id="btn-fullscreen" class="icon-btn hidden" title="Toggle Fullscreen (F)" aria-label="Toggle fullscreen" aria-pressed="false"></button>
@@ -249,39 +249,50 @@
     </aside>
 
     <!-- On-Device Edge AI Caddie Drawer -->
-    <aside id="drawer-caddie" class="drawer drawer-ai hidden" aria-label="CaddieNet on-device AI">
+    <aside id="drawer-caddie" class="drawer drawer-ai hidden" aria-label="Caddie and hints">
       <div class="drawer-header">
-        <h2><span data-icon="caddie"></span>CaddieNet <span class="badge-edge">On-device AI</span></h2>
+        <h2><span data-icon="caddie"></span>Caddie &amp; Hints</h2>
         <button class="close-btn" data-close="drawer-caddie" aria-label="Close"><span data-icon="close"></span></button>
       </div>
       <div class="drawer-body">
-        <p class="ai-subtitle" id="caddie-meta">Loading a 4,258-param MLP (27 KB) locally in your browser…</p>
+        <p class="ai-subtitle">Two ways to get help. One is an opinion, the other is the answer.</p>
 
-        <div class="ai-stats-row">
-          <div class="ai-stat">
-            <span class="ai-stat-label">Est. Strokes</span>
-            <strong id="caddie-val">—</strong>
+        <section class="help-card" aria-labelledby="help-caddie">
+          <div class="help-head"><span data-icon="caddie"></span><h3 id="help-caddie">Ask the caddie</h3><span class="badge-edge">A guess</span></div>
+          <p>A small AI’s hunch from a quick look at the course. Usually sensible, sometimes wrong, especially on big courses.</p>
+          <div class="ai-actions">
+            <button id="btn-caddie-show" class="dock-btn"><span data-icon="caddie"></span>Show Guess</button>
+            <button id="btn-caddie-play" class="dock-btn"><span data-icon="play"></span>Play Guess</button>
           </div>
-          <div class="ai-stat">
-            <span class="ai-stat-label">Inference</span>
-            <strong id="caddie-ms">—</strong>
-          </div>
-          <div class="ai-stat">
-            <span class="ai-stat-label">BFS Optimal</span>
-            <strong id="caddie-bfs">—</strong>
-          </div>
-        </div>
+        </section>
 
-        <div class="ai-actions">
-          <button id="btn-caddie-play" class="dock-btn dock-btn-ai"><span data-icon="play"></span>Play Top Pick</button>
-          <button id="btn-caddie-hint" class="dock-btn"><span data-icon="bulb"></span>Exact Hint</button>
-        </div>
+        <section class="help-card help-card-exact" aria-labelledby="help-exact">
+          <div class="help-head"><span data-icon="bulb"></span><h3 id="help-exact">Exact hint</h3><span class="badge-edge badge-solid">Always right</span></div>
+          <p>Works out the whole hole and shows the next shot on the shortest way in. It also tells you if the cup is out of reach. A spoiler!</p>
+          <div class="ai-actions">
+            <button id="btn-caddie-hint" class="dock-btn dock-btn-primary"><span data-icon="bulb"></span>Show Exact Shot</button>
+          </div>
+        </section>
 
-        <h3>Live Policy · Softmax &amp; Logits</h3>
+        <h3>The caddie’s favourites</h3>
         <div id="caddie-moves" class="caddie-moves"></div>
 
-        <h3>Hidden Layer H2 · 32 ReLU Units</h3>
-        <div id="caddie-activations" class="activation-bars" aria-label="Neural layer activations"></div>
+        <details class="caddie-details">
+          <summary>How the caddie thinks</summary>
+          <p class="ai-subtitle" id="caddie-meta">Loading a 4,258-param MLP (27 KB) locally in your browser…</p>
+          <div class="ai-stats-row">
+            <div class="ai-stat">
+              <span class="ai-stat-label">Est. Strokes</span>
+              <strong id="caddie-val">—</strong>
+            </div>
+            <div class="ai-stat">
+              <span class="ai-stat-label">Inference</span>
+              <strong id="caddie-ms">—</strong>
+            </div>
+          </div>
+          <h3>Hidden Layer H2 · 32 ReLU Units</h3>
+          <div id="caddie-activations" class="activation-bars" aria-label="Neural layer activations"></div>
+        </details>
       </div>
     </aside>
 

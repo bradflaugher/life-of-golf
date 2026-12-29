@@ -66,3 +66,12 @@ test('resetHole cancels any active animation rather than blocking on state.anima
   assert.doesNotMatch(match[0], /if \(state\.animating/, 'resetHole() must not return early while animating');
   assert.match(match[0], /cancelAnimation\(\)/, 'resetHole() must cancel any in-flight animation');
 });
+
+test('Undo is highlighted only when every card is spent, never because the solver found a dead end', () => {
+  const calls = [...main.matchAll(/setHoleOver\((.*?)\);/g)].map((m) => m[1]);
+  assert.deepEqual(new Set(calls), new Set(['false', 'over']));
+  assert.match(main, /const over = nextCard === -1;/);
+  // The solver answers only the exact hint button.
+  assert.equal([...main.matchAll(/remainingSolution\(\)/g)].length, 2, 'one definition, one caller');
+  assert.equal([...main.matchAll(/solveLevel\(/g)].length, 1);
+});

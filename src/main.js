@@ -33,7 +33,6 @@ const state = {
   dailyDate: null, // YYYY-MM-DD of the daily course being played
   holeDone: false, // this hole has already been counted toward the streak
   doneKeys: new Set(), // identities of every completed hole, so replays and reloads never count twice
-  lineClosed: false, // no remaining sequence of cards reaches the cup
   difficultyId: 'classic',
   customConfig: null,
   level: null,
@@ -209,7 +208,7 @@ function startHole(seedOverride = null) {
   state.selectedCard = null;
   state.hintMove = null;
   state.aimDir = null;
-  setLineClosed(false);
+  setHoleOver(false);
   $('modal-win').classList.add('hidden');
   const prevKey = state.level ? holeKey(state.level) : null;
   const prevDone = state.holeDone;
@@ -314,7 +313,7 @@ function renderHand() {
     btn.disabled = used || state.animating || state.won;
     btn.setAttribute('aria-selected', String(selected));
 
-    const badgeText = isAiPick ? state.hintMove.source : (!used && idx === aiTopCard && caddieOpen) ? 'AI' : '';
+    const badgeText = isAiPick ? state.hintMove.source : (!used && idx === aiTopCard && caddieOpen) ? 'Guess' : '';
     let badge = btn.querySelector('.card-badge-ai');
     if (badgeText) {
       if (!badge) {
@@ -440,12 +439,10 @@ async function playDirection(dirId) {
     renderHand();
   }
 
-  // Tell the player as soon as the cup is out of reach, rather than letting them play out a dead hand.
-  const reachable = remainingSolution();
-  setLineClosed(!reachable);
-  if (!reachable) {
-    showToast(nextCard === -1 ? 'Out of cards · undo to try another line' : 'No way home from here · undo to try another line', 3400, 'warn');
-  }
+  // Only call the hole over when it is: with cards left, a dead end is the player's to find out.
+  const over = nextCard === -1;
+  setHoleOver(over);
+  if (over) showToast('Out of cards · undo or reset to try another line', 3400, 'warn');
 }
 
 /** Shortest solution from the current ball position with the unused cards, or null. */
@@ -463,9 +460,9 @@ function remainingSolution() {
   return sol && sol.length > 0 ? sol.map((m) => ({ cardIndex: origIdx[m.cardIndex], dir: m.dir })) : null;
 }
 
-function setLineClosed(closed) {
-  state.lineClosed = closed;
-  $('btn-undo').classList.toggle('attn', closed);
+/** Draw the eye to Undo once every card is spent. Never earlier: that would give away a dead end. */
+function setHoleOver(over) {
+  $('btn-undo').classList.toggle('attn', over);
 }
 
 let skipConfirmTimer = null;
@@ -515,7 +512,7 @@ function handleWin() {
     state.streak += 1;
     state.totalSolved += 1;
   }
-  setLineClosed(false);
+  setHoleOver(false);
   savePrefs();
   renderHUD();
   renderHand();
@@ -578,8 +575,7 @@ function undoShot() {
   const tile = state.level.grid[state.ballPos.y][state.ballPos.x];
   renderer.placeBallImmediate(state.ballPos.x, state.ballPos.y, tile.elev);
   sound.undo();
-  // Undo can land back in a position that was already a dead end, so check rather than assume.
-  setLineClosed(!remainingSolution());
+  setHoleOver(false); // the undone card is back in hand
   evaluateCaddie();
   renderHUD();
   selectCard(prev.cardIndex, true);
@@ -601,7 +597,7 @@ function resetHole() {
   const tile = state.level.grid[state.ballPos.y][state.ballPos.x];
   renderer.placeBallImmediate(state.ballPos.x, state.ballPos.y, tile.elev);
   sound.undo();
-  setLineClosed(false);
+  setHoleOver(false);
   evaluateCaddie();
   renderHUD();
   if (state.level.cards.length > 0) selectCard(0, true);
@@ -620,18 +616,9 @@ function evaluateCaddie() {
     return;
   }
 
-  // Exact BFS remaining optimal length from current state
-  const subLevel = {
-    ...state.level,
-    start: { ...state.ballPos },
-    cards: state.level.cards.filter((_, i) => !(state.usedMask & (1 << i))),
-  };
-  const bfsSol = solveLevel(subLevel);
-
   $('caddie-meta').textContent = `${caddie.meta.name} · ${caddie.meta.parameters.toLocaleString()} params · ${caddie.dims.join('→')} MLP running 100% locally in your browser (zero server calls).`;
   $('caddie-val').textContent = `${res.predictedStrokesLeft.toFixed(1)}`;
   $('caddie-ms').textContent = `${res.elapsedMs.toFixed(2)} ms`;
-  $('caddie-bfs').textContent = bfsSol ? `${bfsSol.length} moves` : 'Reset';
 
   const movesEl = $('caddie-moves');
   movesEl.innerHTML = '';
@@ -640,18 +627,15 @@ function evaluateCaddie() {
     const row = document.createElement('div');
     row.className = 'caddie-row';
     row.innerHTML = `
-      <div class="caddie-row-top">
+      <div class="caddie-row-top" title="Logit ${m.logit.toFixed(2)}">
         <span>#${rank + 1} ${m.cardLabel} → ${m.dirName}${m.won ? ' ⛳' : ''}</span>
-        <span>${pct}% <small style="opacity:0.65">(z=${m.logit.toFixed(2)})</small></span>
+        <span>${pct}%</span>
       </div>
       <div class="caddie-bar-bg">
         <div class="caddie-bar-fill" style="width:${Math.max(4, Math.min(100, m.prob * 100))}%"></div>
       </div>
     `;
-    row.addEventListener('click', () => {
-      state.hintMove = { cardIndex: m.cardIndex, dir: m.dir, source: 'AI' };
-      selectCard(m.cardIndex);
-    });
+    row.addEventListener('click', () => showCaddieGuess(m));
     movesEl.appendChild(row);
   });
 
@@ -668,6 +652,25 @@ function evaluateCaddie() {
     bar.title = `H2[${i}] = ${acts[i].toFixed(3)}`;
     actEl.appendChild(bar);
   }
+}
+
+/** Name a move for a toast, such as "Chip 2". */
+function moveLabel({ cardIndex }) {
+  const card = state.level.cards[cardIndex];
+  return `${formatCardName(card)} ${formatCardLabel(card)}`;
+}
+
+/** Point the gold arrow along a move, and badge its card with who suggested it. */
+function showSuggestion(move, source, message) {
+  state.hintMove = { cardIndex: move.cardIndex, dir: move.dir, source };
+  $('drawer-caddie').classList.add('hidden');
+  selectCard(move.cardIndex);
+  showToast(message, 3200, 'gold');
+}
+
+function showCaddieGuess(move) {
+  if (!move || state.animating || state.won) return;
+  showSuggestion(move, 'Guess', `Caddie’s guess: ${moveLabel(move)} · it could be wrong`);
 }
 
 function applyTheme(t) {
@@ -880,18 +883,17 @@ function bindUI() {
     playDirection(best.dir);
   });
 
+  $('btn-caddie-show').addEventListener('click', () => showCaddieGuess(state.caddieEval?.best));
+
   $('btn-caddie-hint').addEventListener('click', () => {
     if (!state.level || state.animating || state.won) return;
     const sol = remainingSolution();
     if (!sol) {
-      showToast('No way home from here · undo or reset', 2500, 'warn');
+      showToast('Exact hint: no way to the cup from here · undo or reset', 3200, 'warn');
       return;
     }
-    const move = { cardIndex: sol[0].cardIndex, dir: sol[0].dir, source: 'Hint' };
-    state.hintMove = move;
-    $('drawer-caddie').classList.add('hidden');
-    selectCard(move.cardIndex);
-    showToast(`Best line: ${formatCardName(state.level.cards[move.cardIndex])} ${formatCardLabel(state.level.cards[move.cardIndex])} along the gold arrow`, 2800, 'gold');
+    const left = sol.length === 1 ? 'this one goes in' : `cup in ${sol.length} shots`;
+    showSuggestion(sol[0], 'Exact', `Exact hint: ${moveLabel(sol[0])} · ${left}`);
   });
 
   // Diagonal pad: each button's screen vector maps onto the nearest isometric axis
@@ -1021,9 +1023,11 @@ function getOverlayFocusables(overlay) {
   }
   if (overlay === 'caddie') {
     return [
+      $('btn-caddie-show'),
       $('btn-caddie-play'),
       $('btn-caddie-hint'),
       ...document.querySelectorAll('#drawer-caddie .caddie-row'),
+      document.querySelector('#drawer-caddie summary'),
       document.querySelector('#drawer-caddie .close-btn'),
     ].filter(Boolean);
   }

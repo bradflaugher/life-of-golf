@@ -687,7 +687,18 @@ button { cursor: pointer; touch-action: manipulation; border: 0; background: non
 
 /* ---------- Caddie drawer ---------- */
 .ai-subtitle { margin: 0; font-size: 16px; font-style: italic; color: var(--ink-soft); line-height: 1.4; }
-.ai-stats-row { display: grid; grid-template-columns: repeat(3, 1fr); }
+.help-card { display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 1px solid var(--line-strong); border-radius: 16px; }
+.help-card-exact { border-color: var(--gold); }
+.help-card p { margin: 0; font-size: 16.5px; line-height: 1.35; color: var(--ink-soft); }
+.help-head { display: flex; align-items: center; gap: 10px; }
+.help-head > [data-icon] { font-size: 20px; color: var(--gold); }
+.drawer-body .help-head h3 { flex: 1; margin: 0; padding: 0; border: 0; font-family: var(--font-display); font-size: 20px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--ink); }
+.badge-solid { background: #e9b949; border-color: #e9b949; color: #2a2006; }
+
+.caddie-details { flex: none; }
+.caddie-details summary { padding: 6px 0; font-size: 16.5px; cursor: pointer; color: var(--ink-soft); }
+.caddie-details[open] > * + * { margin-top: 16px; }
+.ai-stats-row { display: grid; grid-template-columns: repeat(2, 1fr); }
 .ai-stat { padding: 2px 8px; text-align: center; border-left: 1px solid var(--line); }
 .ai-stat:first-child { border-left: 0; }
 .ai-stat-label { display: block; font-size: 10px; letter-spacing: 0.14em; color: var(--ink-soft); }
