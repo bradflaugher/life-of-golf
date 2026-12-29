@@ -13,8 +13,10 @@ import {
   RAMP_DIR,
   CONV_DIR,
   getTile,
+  isPortal,
   simulateShot,
 } from './engine.js';
+import { openPortals, portalKey, teleportPose, TELEPORT_SECONDS } from './portals.js';
 import { hash2, moundWidth, noise3, rampHeight } from './terrain.js';
 
 const TILE_SIZE = 1.0;
@@ -44,6 +46,101 @@ const GUIDE = {
   idle: 0x9aa79e,
   key: 0x14301f,
 };
+
+const SHOT_SECONDS = {
+  roll: 0.19,
+  slide: 0.12,
+  climb: 0.22,
+  drop: 0.2,
+  arc: 0.44,
+  spring: 0.44,
+  bounce: 0.16,
+  bump: 0.18,
+  teleport: TELEPORT_SECONDS,
+  fall: 0.35,
+  sink: 0.24,
+  splash: 0.23,
+};
+
+function segmentSeconds(seg, motion) {
+  if (seg.type === 'impact') return 0.27 + motion.distance * 0.1;
+  if (seg.type === 'rebound') return 0.3 + motion.distance * 0.08;
+  return SHOT_SECONDS[seg.type] || 0.2;
+}
+
+/** How far along its motion the ball is, how far it has sunk, and its size, `u` through a segment. */
+function segmentPose(seg, u) {
+  switch (seg.type) {
+    case 'bounce':
+    case 'bump':
+      return { progress: u < 0.5 ? u * 2 : (2 - u * 2) ** 2, depth: 0, scale: 1 };
+    case 'rebound':
+      return { progress: u * (2 - u), depth: 0, scale: 1 };
+    case 'teleport':
+      return teleportPose(u);
+    case 'sink':
+      return { progress: u, depth: 0.3 * u * u, scale: 1 - u * u * 0.4 };
+    case 'splash':
+      return { progress: u, depth: 0.32 * u, scale: 1 - u };
+    default:
+      return { progress: u, depth: 0, scale: 1 };
+  }
+}
+
+// The lid of a stone ring: an iris of six blades that twist apart from the middle.
+const IRIS_BLADES = 6;
+const IRIS_STEPS = 6;
+const IRIS_RADIUS = 0.27;
+
+function makeIrisGeometry() {
+  const perBlade = (IRIS_STEPS + 1) * 2;
+  const count = IRIS_BLADES * perBlade;
+  const geo = new THREE.BufferGeometry();
+  const normals = new Float32Array(count * 3);
+  const colors = new Float32Array(count * 3);
+  const index = [];
+  for (let b = 0; b < IRIS_BLADES; b++) {
+    for (let i = 0; i <= IRIS_STEPS; i++) {
+      const v = b * perBlade + i * 2;
+      // Each blade runs from light to dark, so the overlaps read as seams.
+      const shade = 1.08 - 0.5 * (i / IRIS_STEPS);
+      for (const k of [v, v + 1]) {
+        normals[k * 3 + 1] = 1;
+        colors.fill(shade, k * 3, k * 3 + 3);
+      }
+      if (i < IRIS_STEPS) index.push(v, v + 2, v + 1, v + 1, v + 2, v + 3);
+    }
+  }
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setIndex(index);
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), IRIS_RADIUS);
+  setIris(geo, 0);
+  return geo;
+}
+
+/** Open the iris: 0 is shut, 1 leaves only a sliver of each blade under the stones. */
+function setIris(geo, open) {
+  const pos = geo.attributes.position;
+  const hole = open * IRIS_RADIUS * 0.98;
+  const step = (Math.PI * 2) / IRIS_BLADES;
+  let v = 0;
+  for (let b = 0; b < IRIS_BLADES; b++) {
+    const a = b * step;
+    const twist = a + open * 1.1;
+    const x0 = Math.cos(twist) * hole;
+    const z0 = Math.sin(twist) * hole;
+    const x1 = Math.cos(twist + step) * hole;
+    const z1 = Math.sin(twist + step) * hole;
+    for (let i = 0; i <= IRIS_STEPS; i++) {
+      const u = i / IRIS_STEPS;
+      pos.setXYZ(v++, x0 + (x1 - x0) * u, 0, z0 + (z1 - z0) * u);
+      pos.setXYZ(v++, Math.cos(a + u * step) * IRIS_RADIUS, 0, Math.sin(a + u * step) * IRIS_RADIUS);
+    }
+  }
+  pos.needsUpdate = true;
+}
 
 const THEMES = {
   // "Ivory": the model in soft daylight on warm paper.
@@ -441,13 +538,13 @@ export class GolfRenderer3D {
 
     // Animated references
     this.columns = [];
-    this.portalDiscs = [];
+    this.portals = [];
     this.springs = [];
-    this.beams = [];
     this.flagCloth = null;
     this.arrowHitMeshes = [];
     this.tileHitMeshes = [];
     this.previewRings = [];
+    this.warpPreview = null;
     this.particles = [];
     this.sparkMats = new Map();
     this.levelDisposables = [];
@@ -753,7 +850,7 @@ export class GolfRenderer3D {
     m.beamA = beam(0x7fe6da, 0.2);
     m.beamB = beam(0xffc79a, 0.2);
 
-    // Stone rings with a slow swirl (portals)
+    // Stone rings: a shut lid in the ring's colour, over a lit well with a slow swirl (portals)
     m.stone = matte({ color: 0xc9c3b6, roughness: 0.8 });
     const swirlTex = makeCanvasTex(128, (ctx, s) => {
       ctx.clearRect(0, 0, s, s);
@@ -773,6 +870,7 @@ export class GolfRenderer3D {
     });
     const pool = (base, swirl) => ({
       base: new THREE.MeshBasicMaterial({ color: base }),
+      lid: matte({ color: base, roughness: 0.55, vertexColors: true, side: THREE.DoubleSide }),
       disc: new THREE.MeshBasicMaterial({ map: swirlTex, color: swirl, transparent: true, opacity: 0.95, depthWrite: false }),
     });
     m.portalA = pool(0x1f9f93, 0xd6fff8);
@@ -876,9 +974,8 @@ export class GolfRenderer3D {
     for (const d of this.levelDisposables) d.dispose();
     this.levelDisposables = [];
     this.columns = [];
-    this.portalDiscs = [];
+    this.portals = [];
     this.springs = [];
-    this.beams = [];
     this.flagCloth = null;
     this.clearArrows();
 
@@ -1003,16 +1100,17 @@ export class GolfRenderer3D {
           col.add(base);
           const disc = new THREE.Mesh(this.geo.portalDisc, pm.disc);
           disc.position.y = pos.y + 0.02;
-          disc.userData.spin = isA ? 1 : -1;
           col.add(disc);
-          this.portalDiscs.push(disc);
+          const lid = new THREE.Mesh(this.track(makeIrisGeometry()), pm.lid);
+          lid.position.y = pos.y + 0.028;
+          lid.receiveShadow = true;
+          col.add(lid);
 
           const beam = new THREE.Mesh(this.geo.beam, isA ? m.beamA : m.beamB);
-          beam.scale.set(1.2, 0.8, 1.2);
           beam.position.y = pos.y + 0.04;
-          beam.userData.phase = isA ? 0 : 2;
+          beam.visible = false;
           col.add(beam);
-          this.beams.push(beam);
+          this.portals.push({ key: portalKey({ x, y }), disc, lid, beam, spin: isA ? 1 : -1, open: 0 });
         }
 
         if (cell.terrain === TERRAIN.CUP) {
@@ -1322,12 +1420,14 @@ export class GolfRenderer3D {
     for (const child of this.previewGroup.children) {
       if (child.material) child.material.dispose();
       if (child.isInstancedMesh) child.dispose();
+      if (child.userData.ownGeometry) child.geometry.dispose();
     }
     this.arrowGroup.clear();
     this.previewGroup.clear();
     this.arrowHitMeshes = [];
     this.tileHitMeshes = [];
     this.previewRings = [];
+    this.warpPreview = null;
     this.aimDir = null;
   }
 
@@ -1357,6 +1457,7 @@ export class GolfRenderer3D {
 
     const base = this.gridToWorld(this.ballPos.x, this.ballPos.y, this.ballElev);
     const dummy = new THREE.Object3D();
+    const warps = [];
 
     for (const d of DIRS) {
       const sim = simulateShot(this.level, this.ballPos, card, d.id);
@@ -1407,8 +1508,10 @@ export class GolfRenderer3D {
       arrow.userData.dirId = d.id;
       this.arrowGroup.add(arrow);
 
-      // A shot that stops where it started needs no path, unless it flies into something: show what.
-      if (isIdle && !sim.path.some((seg) => seg.type === 'impact')) continue;
+      // A shot that stops where it started needs no path, unless it flies into something or through a ring: show what.
+      const warped = sim.path.some((seg) => seg.type === 'teleport');
+      if (isIdle && !warped && !sim.path.some((seg) => seg.type === 'impact')) continue;
+      if (warped) warps.push({ dirId: d.id, sim, isRec });
 
       // Dotted flight path
       const pts = this.samplePath(sim);
@@ -1428,20 +1531,24 @@ export class GolfRenderer3D {
         const endElev = this.level.grid[sim.endPos.y][sim.endPos.x].elev;
         const ep = this.gridToWorld(sim.endPos.x, sim.endPos.y, endElev);
         ep.y = this.surfaceY(sim.endPos.x, sim.endPos.y) ?? ep.y;
+        // On a stone ring the marker goes around the stones, or it would vanish between them.
+        const onPortal = isPortal(this.level.grid[sim.endPos.y][sim.endPos.x].terrain);
+        const size = onPortal ? 1.5 : 1;
+        if (onPortal) ep.y += 0.05;
         const halo = new THREE.Mesh(
           this.geo.ring,
           new THREE.MeshBasicMaterial({ color: GUIDE.key, transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthWrite: false })
         );
         halo.position.set(ep.x, ep.y + 0.034, ep.z);
         halo.userData.phase = d.id * 0.9;
-        halo.userData.base = 1.13;
+        halo.userData.base = 1.13 * size;
         this.previewGroup.add(halo);
         this.previewRings.push(halo);
 
         const ring = new THREE.Mesh(this.geo.ring, new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }));
         ring.position.set(ep.x, ep.y + 0.04, ep.z);
         ring.userData.phase = d.id * 0.9;
-        ring.userData.base = 1;
+        ring.userData.base = size;
         this.previewGroup.add(ring);
         this.previewRings.push(ring);
 
@@ -1452,7 +1559,140 @@ export class GolfRenderer3D {
         this.tileHitMeshes.push(tileHit);
       }
     }
+    if (warps.length > 0) this.previewWarps(warps);
     this._applyAimHighlight();
+  }
+
+  /**
+   * Act out every shot that goes through a stone ring: a ghost ball drops into the open ring, pops out
+   * of its twin, the twin shuts, and the ghost stays where the real ball will come to rest.
+   */
+  previewWarps(warps) {
+    const ghostMesh = () => {
+      const ghost = new THREE.Mesh(
+        this.ballMesh.geometry,
+        new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xb8c4c0, roughness: 0.4, transparent: true, opacity: 0.85 })
+      );
+      ghost.visible = false;
+      this.previewGroup.add(ghost);
+      return ghost;
+    };
+
+    // A flowing ribbon from ring to ring says where the ball goes, and which way.
+    const hop = warps[0].sim.path.find((seg) => seg.type === 'teleport');
+    const a = this.gridToWorld(hop.from.x, hop.from.y, hop.fromElev);
+    const b = this.gridToWorld(hop.to.x, hop.to.y, hop.toElev);
+    const mid = a.clone().add(b).multiplyScalar(0.5);
+    mid.y = Math.max(a.y, b.y) + 0.9 + a.distanceTo(b) * 0.12;
+    const tube = new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(a, mid, b), 40, 0.04, 6);
+    const link = new THREE.Mesh(
+      tube,
+      new THREE.ShaderMaterial({
+        uniforms: {
+          uFrom: { value: this.mats.portalA.base.color },
+          uTo: { value: this.mats.portalB.base.color },
+          uFlow: { value: 0 },
+          uDashes: { value: Math.max(4, Math.round(a.distanceTo(b) * 3)) },
+        },
+        vertexShader: 'varying float vU; void main() { vU = uv.x; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+        fragmentShader: `
+          uniform vec3 uFrom; uniform vec3 uTo; uniform float uFlow; uniform float uDashes; varying float vU;
+          void main() {
+            float d = abs(fract(vU * uDashes - uFlow) - 0.5);
+            float dash = 1.0 - smoothstep(0.24, 0.32, d);
+            float ends = smoothstep(0.0, 0.08, vU) * smoothstep(1.0, 0.92, vU);
+            gl_FragColor = vec4(mix(uFrom, uTo, smoothstep(0.42, 0.58, vU)), dash * ends);
+            #include <colorspace_fragment>
+          }`,
+        transparent: true,
+        depthWrite: false,
+        // A line to follow, not a flight: it stays in view behind hills.
+        depthTest: false,
+      })
+    );
+    link.userData.ownGeometry = true;
+    const fromA = this.level.grid[hop.from.y][hop.from.x].terrain === TERRAIN.PORTAL_A;
+    if (!fromA) {
+      link.material.uniforms.uFrom.value = this.mats.portalB.base.color;
+      link.material.uniforms.uTo.value = this.mats.portalA.base.color;
+    }
+    this.previewGroup.add(link);
+
+    const shots = warps.map(({ dirId, sim, isRec }) => {
+      const motions = sim.path.map((seg) => this.shotMotion(seg));
+      const rest = sim.hazard || sim.won ? null : ghostMesh();
+      if (rest) rest.position.copy(motions.at(-1).at(segmentPose(sim.path.at(-1), 1).progress));
+      return { dirId, isRec, segments: sim.path, motions, lost: Boolean(sim.hazard), rest };
+    });
+    this.warpPreview = { shots, runner: ghostMesh(), link, linkStart: portalKey(hop.from), current: null, index: 0, t: 0, hold: 0 };
+  }
+
+  /** Advance the ghost, and return the rings it has open. */
+  stepWarpPreview(dt) {
+    const p = this.warpPreview;
+    // Follow the direction being aimed, then a hint, and otherwise take the shots in turn.
+    const only = p.shots.find((s) => s.dirId === this.aimDir) || p.shots.find((s) => s.isRec);
+    if (!p.current || (only && p.current !== only)) {
+      p.current = only || p.shots[0];
+      p.index = p.t = p.hold = 0;
+    }
+
+    if (!this.reducedMotion) {
+      if (p.index < p.current.segments.length) {
+        p.t += dt / (segmentSeconds(p.current.segments[p.index], p.current.motions[p.index]) * 1.35);
+        if (p.t >= 1) {
+          p.index++;
+          p.t = 0;
+        }
+      } else {
+        p.hold += dt;
+        if (p.hold > 1.5) {
+          if (!only) p.current = p.shots[(p.shots.indexOf(p.current) + 1) % p.shots.length];
+          p.index = p.t = p.hold = 0;
+        }
+      }
+    }
+
+    const { segments, motions, lost } = p.current;
+    const running = !this.reducedMotion && p.index < segments.length;
+    p.runner.visible = running;
+    for (const shot of p.shots) {
+      if (shot.rest) shot.rest.visible = !running || shot !== p.current;
+    }
+    if (running) {
+      const seg = segments[p.index];
+      const { progress, depth, scale } = segmentPose(seg, p.t);
+      p.runner.position.copy(motions[p.index].at(progress));
+      p.runner.position.y -= depth;
+      const fade = lost && p.index === segments.length - 1 ? 1 - THREE.MathUtils.smoothstep(p.t, 0.55, 1) : 1;
+      p.runner.scale.setScalar(Math.max(0.001, scale * fade));
+    }
+
+    const hop = segments.find((seg, i) => seg.type === 'teleport' && (i >= p.index || !running)) || segments.findLast((seg) => seg.type === 'teleport');
+    const way = portalKey(hop.from) === p.linkStart ? 1 : -1;
+    if (!this.reducedMotion) p.link.material.uniforms.uFlow.value += dt * 1.6 * way;
+    // Standing still, the open ring marks the way in and the shut one the end of the trip.
+    return this.reducedMotion ? openPortals(segments, 0, 0) : openPortals(segments, p.index, p.t);
+  }
+
+  /** Open the rings a ball is about to use, and shut the rest. */
+  updatePortals(dt, elapsed) {
+    let open = null;
+    if (this.animQueue) open = openPortals(this.animQueue.segments, this.animQueue.index, this.animQueue.t);
+    else if (this.warpPreview) open = this.stepWarpPreview(dt);
+
+    for (const p of this.portals) {
+      const target = open?.has(p.key) ? 1 : 0;
+      if (p.open !== target) {
+        const step = this.reducedMotion ? 1 : dt * 6;
+        p.open = target > p.open ? Math.min(1, p.open + step) : Math.max(0, p.open - step);
+        setIris(p.lid.geometry, THREE.MathUtils.smoothstep(p.open, 0, 1));
+      }
+      p.disc.rotation.y = this.reducedMotion ? 0 : elapsed * 2.4 * p.spin;
+      p.beam.visible = p.open > 0;
+      p.beam.scale.set(1.25, Math.max(0.001, p.open), 1.25);
+      p.beam.material.opacity = p.beam.material.userData.baseOpacity * p.open * 2;
+    }
   }
 
   /** Highlight the currently aimed direction chevron (used by gamepad aiming). */
@@ -1768,17 +2008,10 @@ export class GolfRenderer3D {
       this.mats.water.map.offset.set(Math.sin(elapsed * 0.6) * 0.03, Math.cos(elapsed * 0.45) * 0.02);
       this.mats.chevrons.map.offset.y = -((elapsed * 0.7) % 1);
     }
-    for (const pd of this.portalDiscs) {
-      pd.rotation.y = elapsed * 1.4 * pd.userData.spin;
-    }
     for (const sp of this.springs) {
       const k = still ? 0 : Math.sin(elapsed * 2.2 + sp.userData.phase);
       sp.scale.set(1 - k * 0.03, 1 + k * 0.05, 1 - k * 0.03);
     }
-    for (const b of this.beams) {
-      b.material.opacity = b.material.userData.baseOpacity * (0.8 + 0.2 * Math.sin(elapsed * 1.6 + b.userData.phase));
-    }
-
     if (this.flagCloth) {
       // Cloth in a light breeze: travelling waves that grow away from the stick, lit by recomputed normals.
       const geo = this.flagCloth.geometry;
@@ -1814,6 +2047,7 @@ export class GolfRenderer3D {
     if (this.animQueue) {
       this.stepAnimation(dt);
     }
+    this.updatePortals(dt, elapsed);
 
     // The ball turns as it travels, so the dimples catch the light
     if (this.animQueue) {
@@ -1864,23 +2098,7 @@ export class GolfRenderer3D {
     const q = this.animQueue;
     const seg = q.segments[q.index];
     const motion = q.motions[q.index];
-    const durMap = {
-      roll: 0.19,
-      slide: 0.12,
-      climb: 0.22,
-      drop: 0.2,
-      arc: 0.44,
-      spring: 0.44,
-      bounce: 0.16,
-      bump: 0.18,
-      impact: 0.27 + motion.distance * 0.1,
-      rebound: 0.3 + motion.distance * 0.08,
-      teleport: 0.26,
-      fall: 0.35,
-      sink: 0.24,
-      splash: 0.23,
-    };
-    const dur = durMap[seg.type] || 0.2;
+    const dur = segmentSeconds(seg, motion);
     q.t += dt / dur;
 
     const u = Math.min(1, q.t);
@@ -1888,32 +2106,20 @@ export class GolfRenderer3D {
       this.shotFeedback(q, 'spring', motion.at(0), 0xffffff, 8, 1.8);
     }
 
-    let progress = u;
-    let scale = 1;
-    let depth = 0;
-    if (seg.type === 'bounce' || seg.type === 'bump') {
-      progress = u < 0.5 ? u * 2 : (2 - u * 2) ** 2;
-      if (u >= 0.5 && !q.firedEvents.has(`bounce-${q.index}`)) {
-        this.shake = 0.3;
-        this.shotFeedback(q, 'bounce', motion.at(1), 0xffffff, 6, 1.4);
-      }
-    } else if (seg.type === 'rebound') {
-      progress = u * (2 - u);
+    const { progress, depth, scale: size } = segmentPose(seg, u);
+    let scale = size;
+    if ((seg.type === 'bounce' || seg.type === 'bump') && u >= 0.5 && !q.firedEvents.has(`bounce-${q.index}`)) {
+      this.shake = 0.3;
+      this.shotFeedback(q, 'bounce', motion.at(1), 0xffffff, 6, 1.4);
     } else if (seg.type === 'teleport') {
-      progress = u < 0.5 ? 0 : 1;
-      scale = THREE.MathUtils.smoothstep(Math.abs(1 - u * 2), 0.28, 1);
-      if (progress === 1 && !q.firedEvents.has(`portal-${q.index}`)) {
-        this.trailHistory.length = 0;
-        this.spawnParticles(motion.at(0), 0xd6fff8, 10, 2.0);
-        this.shotFeedback(q, 'portal', motion.at(1), 0xfff1d6, 12, 2.2);
+      this.trailHistory.length = 0;
+      if (u > 0.05) this.shotFeedback(q, 'portal', motion.at(0), 0xd6fff8, 10, 1.6);
+      if (progress === 1 && !q.firedEvents.has(`portal-out-${q.index}`)) {
+        q.firedEvents.add(`portal-out-${q.index}`);
+        this.spawnParticles(motion.at(1), 0xfff1d6, 14, 2.2);
       }
-    } else if (seg.type === 'sink') {
-      depth = 0.3 * u * u;
-      scale = 1 - u * u * 0.4;
     } else if (seg.type === 'splash') {
       this.shotFeedback(q, 'water', motion.at(0), 0xd8f3ff, 18, 2.6);
-      depth = 0.32 * u;
-      scale = 1 - u;
     } else if (q.simResult.hazard === 'void' && q.index === q.segments.length - 1) {
       scale = 1 - THREE.MathUtils.smoothstep(u, 0.55, 1);
     }
@@ -1925,7 +2131,7 @@ export class GolfRenderer3D {
     const gx = pos.x / TILE_SIZE + (this.level.width - 1) / 2;
     const gy = pos.z / TILE_SIZE + (this.level.height - 1) / 2;
     const ground = this.surfaceY(gx, gy);
-    this.ballShadow.visible = ground !== null && seg.type !== 'sink' && seg.type !== 'splash';
+    this.ballShadow.visible = ground !== null && seg.type !== 'sink' && seg.type !== 'splash' && !(seg.type === 'teleport' && depth > 0);
     if (this.ballShadow.visible) {
       this.ballShadow.position.set(pos.x, ground + 0.015, pos.z);
       this.ballShadow.scale.setScalar(scale * Math.max(0.35, 1 - (pos.y - BALL_R - ground) * 0.4));
