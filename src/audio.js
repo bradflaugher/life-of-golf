@@ -210,8 +210,11 @@ class SoundEngine {
   }
 
   portal() {
-    this.tone(440, 0.22, 'triangle', 0.11, 880);
-    this.tone(660, 0.22, 'sine', 0.09, 1180, 0.06);
+    // Down into one ring, then up out of its twin (timed to the drop and the hop in portals.js)
+    this.tone(660, 0.24, 'sine', 0.09, 240);
+    this.tone(440, 0.24, 'triangle', 0.11, 880, 0.36);
+    this.tone(660, 0.24, 'sine', 0.09, 1180, 0.42);
+    this.tone(170, 0.07, 'triangle', 0.09, 120, 0.68);
   }
 
   sink() {
