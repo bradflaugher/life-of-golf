@@ -1,6 +1,7 @@
 // The stone rings open for a ball and shut behind it, in the preview and in play.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { openPortals, teleportPose } from '../src/portals.js';
 
 const A = { x: 1, y: 2 };
@@ -37,4 +38,10 @@ test('the ball is never visible at a ring that is shut', () => {
   assert.deepEqual([start.progress, start.scale], [0, 1]);
   assert.deepEqual([end.progress, end.scale], [1, 1]);
   assert.ok(Math.abs(start.depth) < 1e-9 && Math.abs(end.depth) < 1e-9);
+});
+
+test('the shot preview does not animate portals', () => {
+  const src = readFileSync(new URL('../src/renderer3d.js', import.meta.url), 'utf8');
+  assert.match(src, /else if \(this\.warpPreview\) open = this\.previewOpenPortals\(\);/);
+  assert.match(src, /if \(this\.animQueue && !this\.reducedMotion\) p\.disc\.rotation\.y \+=/);
 });

@@ -1,4 +1,4 @@
-// The rhythm of the stone rings, shared by the real shot and the ghost in the shot preview.
+// The rhythm of the stone rings when a ball goes through, and which of them stand open.
 // A ring is a shut lid until a ball is on its way in, and it shuts again as soon as the ball is through.
 
 /** Seconds a ball takes to drop into one ring and pop out of its twin. */
