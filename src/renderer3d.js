@@ -1565,7 +1565,7 @@ export class GolfRenderer3D {
 
   /**
    * Mark every shot that goes through a stone ring, without moving anything: the ring it enters stands
-   * open, a dashed line leads to the twin, and a ghost ball sits where the real one will come to rest.
+   * open and a dashed line leads to the twin. The usual landing ring shows where the ball will stop.
    */
   previewWarps(warps) {
     const hop = warps[0].sim.path.find((seg) => seg.type === 'teleport');
@@ -1606,17 +1606,6 @@ export class GolfRenderer3D {
     }
     this.previewGroup.add(link);
 
-    for (const { sim } of warps) {
-      if (sim.hazard || sim.won) continue;
-      const ghost = new THREE.Mesh(
-        this.ballMesh.geometry,
-        new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xb8c4c0, roughness: 0.4, transparent: true, opacity: 0.85 })
-      );
-      const { x, y } = sim.endPos;
-      ghost.position.copy(this.gridToWorld(x, y, this.level.grid[y][x].elev));
-      ghost.position.y = (this.surfaceY(x, y) ?? ghost.position.y) + BALL_R;
-      this.previewGroup.add(ghost);
-    }
     this.warpPreview = warps.map(({ dirId, sim, isRec }) => ({ dirId, isRec, open: openPortals(sim.path, 0, 0) }));
   }
 
