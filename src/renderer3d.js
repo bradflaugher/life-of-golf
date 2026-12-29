@@ -1564,21 +1564,10 @@ export class GolfRenderer3D {
   }
 
   /**
-   * Act out every shot that goes through a stone ring: a ghost ball drops into the open ring, pops out
-   * of its twin, the twin shuts, and the ghost stays where the real ball will come to rest.
+   * Mark every shot that goes through a stone ring, without moving anything: the ring it enters stands
+   * open, a dashed line leads to the twin, and a ghost ball sits where the real one will come to rest.
    */
   previewWarps(warps) {
-    const ghostMesh = () => {
-      const ghost = new THREE.Mesh(
-        this.ballMesh.geometry,
-        new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xb8c4c0, roughness: 0.4, transparent: true, opacity: 0.85 })
-      );
-      ghost.visible = false;
-      this.previewGroup.add(ghost);
-      return ghost;
-    };
-
-    // A flowing ribbon from ring to ring says where the ball goes, and which way.
     const hop = warps[0].sim.path.find((seg) => seg.type === 'teleport');
     const a = this.gridToWorld(hop.from.x, hop.from.y, hop.fromElev);
     const b = this.gridToWorld(hop.to.x, hop.to.y, hop.toElev);
@@ -1591,14 +1580,13 @@ export class GolfRenderer3D {
         uniforms: {
           uFrom: { value: this.mats.portalA.base.color },
           uTo: { value: this.mats.portalB.base.color },
-          uFlow: { value: 0 },
           uDashes: { value: Math.max(4, Math.round(a.distanceTo(b) * 3)) },
         },
         vertexShader: 'varying float vU; void main() { vU = uv.x; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
         fragmentShader: `
-          uniform vec3 uFrom; uniform vec3 uTo; uniform float uFlow; uniform float uDashes; varying float vU;
+          uniform vec3 uFrom; uniform vec3 uTo; uniform float uDashes; varying float vU;
           void main() {
-            float d = abs(fract(vU * uDashes - uFlow) - 0.5);
+            float d = abs(fract(vU * uDashes) - 0.5);
             float dash = 1.0 - smoothstep(0.24, 0.32, d);
             float ends = smoothstep(0.0, 0.08, vU) * smoothstep(1.0, 0.92, vU);
             gl_FragColor = vec4(mix(uFrom, uTo, smoothstep(0.42, 0.58, vU)), dash * ends);
@@ -1618,68 +1606,32 @@ export class GolfRenderer3D {
     }
     this.previewGroup.add(link);
 
-    const shots = warps.map(({ dirId, sim, isRec }) => {
-      const motions = sim.path.map((seg) => this.shotMotion(seg));
-      const rest = sim.hazard || sim.won ? null : ghostMesh();
-      if (rest) rest.position.copy(motions.at(-1).at(segmentPose(sim.path.at(-1), 1).progress));
-      return { dirId, isRec, segments: sim.path, motions, lost: Boolean(sim.hazard), rest };
-    });
-    this.warpPreview = { shots, runner: ghostMesh(), link, linkStart: portalKey(hop.from), current: null, index: 0, t: 0, hold: 0 };
+    for (const { sim } of warps) {
+      if (sim.hazard || sim.won) continue;
+      const ghost = new THREE.Mesh(
+        this.ballMesh.geometry,
+        new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xb8c4c0, roughness: 0.4, transparent: true, opacity: 0.85 })
+      );
+      const { x, y } = sim.endPos;
+      ghost.position.copy(this.gridToWorld(x, y, this.level.grid[y][x].elev));
+      ghost.position.y = (this.surfaceY(x, y) ?? ghost.position.y) + BALL_R;
+      this.previewGroup.add(ghost);
+    }
+    this.warpPreview = warps.map(({ dirId, sim, isRec }) => ({ dirId, isRec, open: openPortals(sim.path, 0, 0) }));
   }
 
-  /** Advance the ghost, and return the rings it has open. */
-  stepWarpPreview(dt) {
-    const p = this.warpPreview;
-    // Follow the direction being aimed, then a hint, and otherwise take the shots in turn.
-    const only = p.shots.find((s) => s.dirId === this.aimDir) || p.shots.find((s) => s.isRec);
-    if (!p.current || (only && p.current !== only)) {
-      p.current = only || p.shots[0];
-      p.index = p.t = p.hold = 0;
-    }
-
-    if (!this.reducedMotion) {
-      if (p.index < p.current.segments.length) {
-        p.t += dt / (segmentSeconds(p.current.segments[p.index], p.current.motions[p.index]) * 1.35);
-        if (p.t >= 1) {
-          p.index++;
-          p.t = 0;
-        }
-      } else {
-        p.hold += dt;
-        if (p.hold > 1.5) {
-          if (!only) p.current = p.shots[(p.shots.indexOf(p.current) + 1) % p.shots.length];
-          p.index = p.t = p.hold = 0;
-        }
-      }
-    }
-
-    const { segments, motions, lost } = p.current;
-    const running = !this.reducedMotion && p.index < segments.length;
-    p.runner.visible = running;
-    for (const shot of p.shots) {
-      if (shot.rest) shot.rest.visible = !running || shot !== p.current;
-    }
-    if (running) {
-      const seg = segments[p.index];
-      const { progress, depth, scale } = segmentPose(seg, p.t);
-      p.runner.position.copy(motions[p.index].at(progress));
-      p.runner.position.y -= depth;
-      const fade = lost && p.index === segments.length - 1 ? 1 - THREE.MathUtils.smoothstep(p.t, 0.55, 1) : 1;
-      p.runner.scale.setScalar(Math.max(0.001, scale * fade));
-    }
-
-    const hop = segments.find((seg, i) => seg.type === 'teleport' && (i >= p.index || !running)) || segments.findLast((seg) => seg.type === 'teleport');
-    const way = portalKey(hop.from) === p.linkStart ? 1 : -1;
-    if (!this.reducedMotion) p.link.material.uniforms.uFlow.value += dt * 1.6 * way;
-    // Standing still, the open ring marks the way in and the shut one the end of the trip.
-    return this.reducedMotion ? openPortals(segments, 0, 0) : openPortals(segments, p.index, p.t);
+  /** The rings that stand open in the preview: for the shot being aimed or hinted, or else for any. */
+  previewOpenPortals() {
+    const shots = this.warpPreview;
+    const only = shots.find((s) => s.dirId === this.aimDir) || shots.find((s) => s.isRec);
+    return only ? only.open : new Set(shots.flatMap((s) => [...s.open]));
   }
 
   /** Open the rings a ball is about to use, and shut the rest. */
-  updatePortals(dt, elapsed) {
+  updatePortals(dt) {
     let open = null;
     if (this.animQueue) open = openPortals(this.animQueue.segments, this.animQueue.index, this.animQueue.t);
-    else if (this.warpPreview) open = this.stepWarpPreview(dt);
+    else if (this.warpPreview) open = this.previewOpenPortals();
 
     for (const p of this.portals) {
       const target = open?.has(p.key) ? 1 : 0;
@@ -1688,7 +1640,8 @@ export class GolfRenderer3D {
         p.open = target > p.open ? Math.min(1, p.open + step) : Math.max(0, p.open - step);
         setIris(p.lid.geometry, THREE.MathUtils.smoothstep(p.open, 0, 1));
       }
-      p.disc.rotation.y = this.reducedMotion ? 0 : elapsed * 2.4 * p.spin;
+      // The swirl turns only for a real ball, so the preview stays still.
+      if (this.animQueue && !this.reducedMotion) p.disc.rotation.y += dt * 2.4 * p.spin;
       p.beam.visible = p.open > 0;
       p.beam.scale.set(1.25, Math.max(0.001, p.open), 1.25);
       p.beam.material.opacity = p.beam.material.userData.baseOpacity * p.open * 2;
@@ -2047,7 +2000,7 @@ export class GolfRenderer3D {
     if (this.animQueue) {
       this.stepAnimation(dt);
     }
-    this.updatePortals(dt, elapsed);
+    this.updatePortals(dt);
 
     // The ball turns as it travels, so the dimples catch the light
     if (this.animQueue) {

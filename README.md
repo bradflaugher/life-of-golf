@@ -23,7 +23,7 @@ An infinite isometric 3D golf puzzle card game played on small floating model co
   - **Stone Hedge Walls** (bank-shot rebounds!)
   - **Directional Boost / Wind Strips**
   - **Coral Spring Pads** (launch 2 tiles over hedges and water, clearing one level, and chain into whatever they land on)
-  - **Twin Warp Portals** (lids open for the ball and shut behind it, roll momentum carries across the island, and a ghost ball in the shot preview acts out the trip and where it ends)
+  - **Twin Warp Portals** (lids open for the ball and shut behind it, roll momentum carries across the island, and the shot preview links the two rings and sets a ghost ball where the trip ends)
 - **5 Shot Card Types:** Putt/Roll (`1–4`), Chip (`1–3`), Pitch (`1+1`, `2+1`, `1+2`), Backspin (`2↩`, `3↩`), and Super Lob (`2↑`).
 - **One Height Rule:** Every flight clears what is up to one level above the ball (two for a Lob) along its *whole* path, not just where it lands. A hedge counts as one level.
 - **Mobile-First, Keyboard & Gamepad Controls:** The course fills the screen and the interface floats over it. Tap a card, then **swipe anywhere**, **tap a chevron**, **tap the tile the shot lands on**, or use the **diagonal pad** (one button per isometric direction). Every direction previews its dotted flight path and landing ring. Landscape phones get the hand as a side rail. Full keyboard support (`1–7`, Arrows/WASD, `Z` undo, `R` reset, `N` skip, `Q/E` rotate 90°, `H` AI Caddie) and **Web Gamepad API** controller support (`Left Stick / D-Pad` aim & navigate menus, `LB/RB` cycle shot cards, `A` swing / confirm, `B` undo / back, `X` reset hole, `Y` toggle AI Caddie, `LT/RT` or `Right Stick` rotate camera 90°, `Start` Course menu / next hole).
